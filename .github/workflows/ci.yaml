@@ -6,6 +6,11 @@ on:
     branches: [dev, main]
     types: [opened, reopened, synchronize]
 
+# 同じ PR で新しい CI が始まったら、実行中の古い CI をキャンセルする。
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 # ソースの取得に使う GITHUB_TOKEN に、リポジトリの内容を読む権限を与える。
 permissions:
   contents: read
