@@ -55,7 +55,7 @@ jobs:
           push: true
           tags: ${{ env.IMAGE }}-migrate:${{ env.RELEASE_SHA }}
 
-      # digest は公開したイメージの内容を特定する値。両方の公開後、本番の .env にコピーできる形で表示する。
+      # digest は公開したイメージの内容を特定する値。両方の公開後、本番の .env 用にイメージ名@digest を表示する。
       - name: Record release digests
         env:
           APP_DIGEST: ${{ steps.app.outputs.digest }}
@@ -63,7 +63,7 @@ jobs:
         run: |
           {
             echo '~~~dotenv'
-            echo "APP_DIGEST=$APP_DIGEST"
-            echo "MIGRATE_DIGEST=$MIGRATE_DIGEST"
+            echo "APP_IMAGE=$IMAGE@$APP_DIGEST"
+            echo "MIGRATE_IMAGE=$IMAGE-migrate@$MIGRATE_DIGEST"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"

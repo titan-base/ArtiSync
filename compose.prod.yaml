@@ -2,8 +2,8 @@ name: artisync-prod
 
 services:
   app:
-    # 本番用 Dockerfile でアプリをイメージに含めるので、ソースのマウントは不要。
-    build: .
+    # 本番では公開ワークフローが表示した GHCR のイメージ名@digest を、CI ではビルドしたタグを使う。
+    image: ${APP_IMAGE:?APP_IMAGE is required}
     # アプリの起動前に migrate サービスが完了するまで待つ。migrate が失敗した場合は app の起動も止まる。
     depends_on:
       migrate:
@@ -39,9 +39,8 @@ services:
 
   # PostgreSQL が接続を受け付けてから SQL を適用する。失敗時はアプリの起動を止める。
   migrate:
-    build:
-      context: .
-      target: migrate
+    # app と同じコミットから作ったマイグレーション用イメージを指定する。
+    image: ${MIGRATE_IMAGE:?MIGRATE_IMAGE is required}
     depends_on:
       db:
         condition: service_healthy
