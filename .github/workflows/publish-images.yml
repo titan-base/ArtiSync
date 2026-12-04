@@ -1,0 +1,69 @@
+name: Publish production images
+
+# main 宛ての PR が閉じたときに、下の if でマージ済みか確認する。
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+# GITHUB_TOKEN に、ソースの読み取りと GHCR へのイメージの書き込みを許可する。
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/titan-base/artisync
+      # main に取り込まれたコミットの SHA を、両方のイメージタグに使う。
+      RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      # 連続してマージされた場合も、この PR が main に取り込まれた時点のソースを取得する。
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+
+      # Dockerfile の各ステージをビルドするために Buildx を準備する。
+      - uses: docker/setup-buildx-action@v4
+      # GitHub Actions が発行するトークンで GitHub Container Registry (GHCR) にログインする。
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # runner はビルド済みの Next.js アプリを起動するステージ。
+      - name: Publish app
+        id: app
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runner
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_SHA }}
+
+      # migrate はアプリの起動前に DB の変更を適用するステージ。artisync-migrate に同じタグで公開する。
+      - name: Publish migrations
+        id: migrate
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: migrate
+          push: true
+          tags: ${{ env.IMAGE }}-migrate:${{ env.RELEASE_SHA }}
+
+      # digest は公開したイメージの内容を特定する値。両方の公開後、本番の .env 用にイメージ名@digest を表示する。
+      - name: Record release digests
+        env:
+          APP_DIGEST: ${{ steps.app.outputs.digest }}
+          MIGRATE_DIGEST: ${{ steps.migrate.outputs.digest }}
+        run: |
+          {
+            echo '~~~dotenv'
+            echo "APP_IMAGE=$IMAGE@$APP_DIGEST"
+            echo "MIGRATE_IMAGE=$IMAGE-migrate@$MIGRATE_DIGEST"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
