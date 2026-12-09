@@ -1,8 +1,9 @@
 import Image from "next/image";
+import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import { getLoginState } from "@/server/bootstrap";
+import { getDocumentOwner } from "@/server/bootstrap";
 import { SignOutButton } from "@/features/auth/components/sign-out-button";
 
 export default function Home() {
@@ -15,12 +16,16 @@ export default function Home() {
 
 // パスキーを登録したユーザーだけにホームを表示する。
 async function AuthenticatedHome() {
-  if ((await getLoginState(await headers())) !== "ready") redirect("/login");
+  const ownerId = await getDocumentOwner(await headers());
+  if (!ownerId) redirect("/login");
 
   return (
     <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
       <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <SignOutButton />
+        <SignOutButton ownerId={ownerId} />
+        <Link href="/documents" className="rounded-lg border border-zinc-400 px-4 py-2 font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800">
+          ドキュメント保管庫
+        </Link>
         <Image
           className="dark:invert h-5 w-[100px]"
           src="/next.svg"
