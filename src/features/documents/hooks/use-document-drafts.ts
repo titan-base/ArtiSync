@@ -1,0 +1,339 @@
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import type { DocumentContent, DocumentEntry } from "@/server/domain/documents/documents";
+import { authClient } from "@/lib/auth-client";
+import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
+  removeDocumentDraft, writeDocumentDraft } from "@/lib/document-draft-storage";
+import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
+import { fetchDocumentContents } from "./use-document-contents";
+
+type Draft = DocumentContent & { revision: number };
+type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
+export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
+const maxBytes = 512 * 1024;
+
+async function sendSave(id: string, attempt: SaveAttempt) {
+  const send = () => requestDocuments(`/${id}`, {
+    method: "PUT", body: JSON.stringify(attempt), signal: AbortSignal.timeout(15_000),
+  });
+  try {
+    return await send();
+  } catch (failure) {
+    const interrupted = failure instanceof TypeError || failure instanceof DOMException && failure.name === "TimeoutError";
+    if (!interrupted || !navigator.onLine) throw failure;
+    return send();
+  }
+}
+
+export function useDocumentDrafts(ownerId: string, documentKey: string, deletingId: string | undefined, updateEntry: (entry: DocumentEntry) => void) {
+  const session = authClient.useSession();
+  const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [ready, setReady] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(false);
+  const knownDrafts = useRef<Record<string, Draft>>({});
+  const recoveryRecords = useRef(new Map<string, RecoveryRecord>());
+  const acceptedRecords = useRef(new Map<string, RecoveryRecord>());
+  const [recoveryOptions, setRecoveryOptions] = useState<Record<string, RecoveryRecord[]>>({});
+  const writer = useRef("");
+  const scannedIds = useRef(new Set<string>());
+  const storagePrefix = documentDraftStoragePrefix(ownerId);
+  const signedOut = useRef(false);
+  const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
+  const attempts = useRef(new Map<string, SaveAttempt>());
+  const timers = useRef(new Map<string, { draft: Draft; handle: number }>());
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [conflicts, setConflicts] = useState<Record<string, DocumentEntry>>({});
+  const hasDrafts = Object.keys(drafts).length > 0;
+
+  useEffect(() => {
+    const key = documentDraftSignOutKey(ownerId);
+    const leave = (discard = false) => {
+      if (discard) clearDocumentDraftMemory(ownerId);
+      if (signedOut.current) return;
+      signedOut.current = true;
+      setSessionExpired(true);
+      window.location.replace("/login");
+    };
+    const localSignOut = (event: Event) => leave(event instanceof CustomEvent && event.detail === "discard");
+    const remoteSignOut = (event: StorageEvent) => {
+      if (event.key === key && event.newValue) leave(event.newValue === "discard");
+    };
+    window.addEventListener(key, localSignOut);
+    window.addEventListener(documentSessionExpired, localSignOut);
+    window.addEventListener("storage", remoteSignOut);
+    return () => {
+      window.removeEventListener(key, localSignOut);
+      window.removeEventListener(documentSessionExpired, localSignOut);
+      window.removeEventListener("storage", remoteSignOut);
+    };
+  }, [ownerId]);
+
+  useEffect(() => {
+    if (sessionChanged) window.dispatchEvent(new Event(documentSessionExpired));
+  }, [sessionChanged]);
+
+  useEffect(() => {
+    let canceled = false;
+    queueMicrotask(() => {
+      if (canceled) return;
+      const recovered: Record<string, RecoveryRecord[]> = {};
+      writer.current ||= crypto.randomUUID();
+      const ids = new Set(documentKey ? documentKey.split(",") : []);
+      const allowed = new Set([...ids].filter((id) => !scannedIds.current.has(id)));
+      scannedIds.current = ids;
+      try {
+        for (const key of allowed.size ? documentDraftKeys(ownerId, true) : []) {
+          const id = key.slice(storagePrefix.length).split("/")[0];
+          if (!allowed.has(id)) continue;
+          const value = readDocumentDraft(key);
+          if (!value) continue;
+          try {
+            const { draft, changedAt, attempt } = JSON.parse(value);
+            if (typeof draft?.title === "string" && typeof draft?.body === "string" &&
+                Number.isSafeInteger(draft.revision) && draft.revision > 0 &&
+                Number.isFinite(changedAt)) {
+              const savedAttempt = typeof attempt?.requestId === "string" && attempt.baseRevision === draft.revision &&
+                typeof attempt.title === "string" && typeof attempt.body === "string" ? attempt as SaveAttempt : undefined;
+              (recovered[id] ??= []).push({ key, value, changedAt, draft, attempt: savedAttempt });
+            }
+          } catch { /* Ignore an unreadable entry while recovering the other documents. */ }
+        }
+      } catch {
+        setRecoveryError(true);
+      }
+      for (const options of Object.values(recovered)) options.sort((a, b) => b.changedAt - a.changedAt);
+      setRecoveryOptions((previous) => {
+        const next = { ...previous };
+        for (const id of allowed) next[id] = recovered[id] ?? [];
+        return next;
+      });
+      setReady(true);
+    });
+    return () => { canceled = true; };
+  }, [documentKey, ownerId, storagePrefix]);
+
+  const writeDraft = useCallback((id: string, draft: Draft) => {
+    if (signedOut.current) return;
+    const key = `${storagePrefix}${id}/${writer.current ||= crypto.randomUUID()}`;
+    const changedAt = Date.now();
+    const attempt = attempts.current.get(id);
+    const value = JSON.stringify({ draft, changedAt, attempt });
+    if (!writeDocumentDraft(key, value)) queueMicrotask(() => setRecoveryError(true));
+    recoveryRecords.current.set(id, { key, value, changedAt, draft, attempt });
+  }, [storagePrefix]);
+
+  const removeRecovery = useCallback((id: string, record: RecoveryRecord) => {
+    try {
+      if (readDocumentDraft(record.key) === record.value) removeDocumentDraft(record.key);
+      setRecoveryOptions((previous) => ({ ...previous, [id]: previous[id]?.filter((item) => item.key !== record.key) ?? [] }));
+    } catch {
+      setRecoveryError(true);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!ready) return;
+    function persist() {
+      if (signedOut.current) return;
+      const previous = knownDrafts.current;
+      try {
+        for (const [id, draft] of Object.entries(drafts)) {
+          if (previous[id] === draft && recoveryRecords.current.get(id)?.attempt === attempts.current.get(id)) continue;
+          writeDraft(id, draft);
+        }
+        for (const id of Object.keys(previous)) {
+          if (drafts[id]) continue;
+          const old = recoveryRecords.current.get(id);
+          if (old && readDocumentDraft(old.key) === old.value) {
+            try { removeDocumentDraft(old.key); } catch { queueMicrotask(() => setRecoveryError(true)); }
+          }
+          recoveryRecords.current.delete(id);
+          const accepted = acceptedRecords.current.get(id);
+          if (accepted) {
+            acceptedRecords.current.delete(id);
+            queueMicrotask(() => removeRecovery(id, accepted));
+          }
+        }
+        knownDrafts.current = drafts;
+      } catch {
+        queueMicrotask(() => setRecoveryError(true));
+      }
+    }
+    persist();
+    window.addEventListener("pagehide", persist);
+    return () => window.removeEventListener("pagehide", persist);
+  }, [drafts, ready, removeRecovery, writeDraft]);
+
+  useEffect(() => {
+    if (!hasDrafts) return;
+    const warn = (event: BeforeUnloadEvent) => { if (!signedOut.current) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasDrafts]);
+
+  function recover(id: string, record: RecoveryRecord) {
+    if (deletingId === id || drafts[id] || inFlight.current.has(id)) return;
+    try {
+      if (readDocumentDraft(record.key) !== record.value) {
+        setErrors((previous) => ({ ...previous, [id]: "この下書きは別のタブで更新されました。画面を開き直してください。" }));
+        return;
+      }
+      acceptedRecords.current.set(id, record);
+      if (record.attempt) attempts.current.set(id, record.attempt);
+      setDrafts((previous) => ({ ...previous, [id]: record.draft }));
+      setErrors((previous) => ({ ...previous, [id]: "" }));
+    } catch {
+      setRecoveryError(true);
+    }
+  }
+
+  function change(entry: DocumentEntry, content: DocumentContent) {
+    if (deletingId === entry.id || signedOut.current) return;
+    const isSaving = inFlight.current.has(entry.id) || attempts.current.has(entry.id);
+    setDrafts((previous) => {
+      const next = { ...previous };
+      if (!isSaving && entry.title === content.title && entry.body === content.body) {
+        delete next[entry.id];
+      } else {
+        next[entry.id] = { ...content, revision: previous[entry.id]?.revision ?? entry.revision };
+      }
+      return next;
+    });
+    setErrors((previous) => ({ ...previous, [entry.id]: "" }));
+  }
+
+  function resume(entry: DocumentEntry) {
+    updateEntry(entry);
+    setDrafts((previous) => {
+      const draft = previous[entry.id];
+      if (!draft) return previous;
+      const next = { ...previous, [entry.id]: { ...draft, revision: entry.revision } };
+      if (draft.title === entry.title && draft.body === entry.body) delete next[entry.id];
+      return next;
+    });
+    setConflicts((previous) => {
+      const next = { ...previous };
+      delete next[entry.id];
+      return next;
+    });
+  }
+
+  function acceptRemote(entry: DocumentEntry) {
+    updateEntry(entry);
+    discard(entry.id);
+  }
+
+  async function save(id: string) {
+    const draft = drafts[id];
+    if (signedOut.current || deletingId === id || !draft || inFlight.current.has(id) || conflicts[id]) return;
+    const title = draft.title.trim();
+    const previousAttempt = attempts.current.get(id);
+    if (!previousAttempt && (title.includes("\u0000") || draft.body.includes("\u0000"))) {
+      setErrors((previous) => ({ ...previous, [id]: "タイトルまたは本文に保存できない NUL 文字が含まれています。" }));
+      return;
+    }
+    if (!previousAttempt && (!title || title.length > 120 || new TextEncoder().encode(draft.body).length > maxBytes)) {
+      setErrors((previous) => ({
+        ...previous,
+        [id]: !title || title.length > 120 ? "タイトルは1〜120文字で入力してください。" : "本文は512 KiB以内で入力してください。",
+      }));
+      return;
+    }
+    const attempt = previousAttempt ?? { requestId: crypto.randomUUID(), baseRevision: draft.revision, title, body: draft.body };
+    attempts.current.set(id, attempt);
+    try {
+      writeDraft(id, draft);
+    } catch {
+      setRecoveryError(true);
+    }
+    inFlight.current.add(id);
+    setSavingIds(new Set(inFlight.current));
+    setErrors((previous) => ({ ...previous, [id]: "" }));
+    try {
+      const { status, data } = await sendSave(id, attempt);
+      const saved: DocumentEntry = data;
+      if (status === 409) {
+        const [latest] = await fetchDocumentContents([id]);
+        if (!latest) throw new Error("最新の保存内容を取得できませんでした。下書きは保持されています。");
+        attempts.current.delete(id);
+        updateEntry(latest);
+        setConflicts((previous) => ({ ...previous, [id]: latest }));
+        return;
+      }
+
+      attempts.current.delete(id);
+      updateEntry(saved);
+      setDrafts((previous) => {
+        const current = previous[id];
+        if (!current) return previous;
+        const next = { ...previous, [id]: { ...current, revision: saved.revision } };
+        if (current.title.trim() === saved.title && current.body === saved.body) delete next[id];
+        return next;
+      });
+    } catch (failure) {
+      if (failure instanceof DocumentRequestError && (failure.status === 400 || failure.status === 422)) {
+        attempts.current.delete(id);
+        setDrafts((previous) => previous[id] ? { ...previous, [id]: { ...previous[id] } } : previous);
+      }
+      setErrors((previous) => ({
+        ...previous,
+        [id]: failure instanceof Error ? failure.message : "保存に失敗しました。",
+      }));
+    } finally {
+      inFlight.current.delete(id);
+      setSavingIds(new Set(inFlight.current));
+    }
+  }
+
+  const autosave = useEffectEvent(save);
+  useEffect(() => {
+    const scheduled = timers.current;
+    for (const [id, timer] of scheduled) {
+      if (timer.draft === drafts[id] && deletingId !== id && !savingIds.has(id) && !errors[id] && !conflicts[id]) continue;
+      window.clearTimeout(timer.handle);
+      scheduled.delete(id);
+    }
+    for (const [id, draft] of Object.entries(drafts)) {
+      if (deletingId === id || scheduled.has(id) || savingIds.has(id) || errors[id] || conflicts[id]) continue;
+      const handle = window.setTimeout(() => {
+        scheduled.delete(id);
+        void autosave(id);
+      }, 1000);
+      scheduled.set(id, { draft, handle });
+    }
+  }, [drafts, deletingId, savingIds, errors, conflicts]);
+
+  useEffect(() => {
+    const retryOnReconnect = () => setErrors((previous) => {
+      const next = { ...previous };
+      for (const id of attempts.current.keys()) delete next[id];
+      return next;
+    });
+    window.addEventListener("online", retryOnReconnect);
+    return () => window.removeEventListener("online", retryOnReconnect);
+  }, []);
+
+  useEffect(() => {
+    const scheduled = timers.current;
+    return () => {
+      for (const { handle } of scheduled.values()) window.clearTimeout(handle);
+      scheduled.clear();
+    };
+  }, []);
+
+  function discard(id: string) {
+    attempts.current.delete(id);
+    function remove<T>(previous: Record<string, T>) {
+      const remaining = { ...previous };
+      delete remaining[id];
+      return remaining;
+    }
+    setDrafts(remove);
+    setErrors(remove);
+    setConflicts(remove);
+  }
+
+  return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, discard, sessionExpired: sessionExpired || sessionChanged };
+}

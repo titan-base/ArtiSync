@@ -1,0 +1,181 @@
+import { syntaxTree } from "@codemirror/language";
+import { StateEffect, StateField, type EditorState } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
+import { createRoot, type Root } from "react-dom/client";
+import { MarkdownPreview } from "../components/markdown-preview";
+import { MarkdownProperties } from "../components/markdown-properties";
+import { MathPreview, MermaidPreview } from "../components/markdown-renderers";
+import { markdownFrontMatter } from "./markdown-embedded-content";
+import { splitWikiLabel } from "./obsidian-markdown";
+
+export type EmbedContent = { title: string; body: string };
+type EmbedResolver = (target: string, source: string) => EmbedContent | undefined;
+type Enhancement = {
+  kind: "properties" | "math" | "diagram" | "embed" | "callout";
+  from: number;
+  to: number;
+  source: string;
+  raw: string;
+  block: boolean;
+  embed?: EmbedContent;
+  label?: string;
+  folded?: boolean;
+};
+
+const roots = new WeakMap<HTMLElement, Root>();
+const focusedEffect = StateEffect.define<boolean>();
+export const refreshMarkdownEmbeds = StateEffect.define<null>();
+
+class PreviewWidget extends WidgetType {
+  constructor(readonly item: Enhancement) { super(); }
+
+  eq(other: PreviewWidget) {
+    const a = this.item;
+    const b = other.item;
+    return a.kind === b.kind && a.from === b.from && a.to === b.to && a.raw === b.raw &&
+      a.embed?.title === b.embed?.title && a.embed?.body === b.embed?.body;
+  }
+
+  toDOM(view: EditorView) {
+    const item = this.item;
+    const element = view.dom.ownerDocument.createElement(item.block ? "div" : "span");
+    if (item.block) element.className = "mx-2 rounded-md border border-slate-200 bg-white p-3";
+    const root = createRoot(element);
+    roots.set(element, root);
+
+    function reveal() {
+      if (view.state.sliceDoc(item.from, item.to) !== item.raw) return;
+      view.dispatch({ selection: { anchor: item.from }, scrollIntoView: true });
+      view.focus();
+    }
+
+    if (item.kind === "math" && !item.block) {
+      root.render(<button type="button" title="数式を編集" onClick={reveal}><MathPreview source={item.source} /></button>);
+      return element;
+    }
+
+    function updateProperties(source: string) {
+      if (view.state.sliceDoc(item.from, item.to) !== item.raw) return;
+      view.dispatch({ changes: {
+        from: item.from, to: item.to, insert: source ? `---\n${source}\n---` : "---\n---",
+      }, userEvent: "input.properties" });
+    }
+
+    root.render(
+      <>
+        <div className="mb-2 flex justify-end">
+          <button type="button" onClick={reveal} className="rounded px-2 text-xs text-violet-700 hover:bg-violet-50">原文を編集</button>
+        </div>
+        {item.kind === "properties" && <MarkdownProperties source={item.source} onChange={updateProperties} />}
+        {item.kind === "math" && <MathPreview source={item.source} block />}
+        {item.kind === "diagram" && <MermaidPreview source={item.source} />}
+        {item.kind === "callout" && (item.folded === undefined ? (
+          <aside className="rounded-md border-l-4 border-violet-400 bg-violet-50 p-3">
+            <strong className="text-sm text-violet-800">{item.label}</strong>
+            <MarkdownPreview body={item.source} />
+          </aside>
+        ) : (
+          <details open={!item.folded} className="rounded-md border-l-4 border-violet-400 bg-violet-50 p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-violet-800">{item.label}</summary>
+            <MarkdownPreview body={item.source} />
+          </details>
+        ))}
+        {item.kind === "embed" && (item.embed ? (
+          <figure className="border-l-2 border-violet-200 pl-2">
+            <figcaption className="px-4 text-xs font-medium text-violet-700">{item.embed.title}</figcaption>
+            <MarkdownPreview body={item.embed.body} />
+          </figure>
+        ) : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {item.source}</p>)}
+      </>,
+    );
+    return element;
+  }
+
+  destroy(element: HTMLElement) {
+    const root = roots.get(element);
+    if (!root) return;
+    roots.delete(element);
+    queueMicrotask(() => root.unmount());
+  }
+}
+
+function buildPreviews(state: EditorState, focused: boolean, resolveEmbed: EmbedResolver) {
+  const body = state.doc.toString();
+  const ranges: Enhancement[] = [];
+  const code: Array<{ from: number; to: number }> = [];
+  function add(kind: Enhancement["kind"], from: number, to: number, source: string, block: boolean, embed?: EmbedContent) {
+    if (from < to) ranges.push({ kind, from, to, source, raw: body.slice(from, to), block, embed });
+  }
+  const metadata = markdownFrontMatter(body);
+  if (metadata) add("properties", 0, metadata[0].length, metadata[1], true);
+  syntaxTree(state).iterate({
+    enter({ name, from, to, node }) {
+      if (name === "FencedCode" || name === "CodeBlock") {
+        code.push({ from, to });
+        if (name === "FencedCode" && node.parent?.name === "Document") {
+          const info = node.getChild("CodeInfo");
+          const content = node.getChild("CodeText");
+          if (info && body.slice(info.from, info.to).trim().toLowerCase() === "mermaid") {
+            add("diagram", from, to, content ? body.slice(content.from, content.to) : "", true);
+          }
+        }
+        return false;
+      }
+      if (name === "InlineMath" && /^\$[^$]/.test(body.slice(from, to))) add("math", from, to, body.slice(from + 1, to - 1), false);
+      if (name === "Blockquote" && node.parent?.name === "Document") {
+        const raw = body.slice(from, to);
+        const match = /^>\s?\[!([\w-]+)\]([+-]?)[ \t]*([^\n]*)(?:\n|$)/.exec(raw);
+        if (match) {
+          ranges.push({
+            kind: "callout", from, to, raw, block: true,
+            label: match[3].trim() || match[1].toUpperCase(),
+            folded: match[2] ? match[2] === "-" : undefined,
+            source: raw.slice(match[0].length).split("\n").map((line) => line.replace(/^> ?/, "")).join("\n"),
+          });
+          return false;
+        }
+      }
+      if (name === "WikiEmbed" && node.parent?.name === "Paragraph" && node.parent.parent?.name === "Document") {
+        const line = state.doc.lineAt(from);
+        if (line.text.trim() !== body.slice(from, to)) return;
+        const { target } = splitWikiLabel(body.slice(from + 3, to - 2));
+        add("embed", line.from, line.to, target, true, resolveEmbed(target, body));
+      }
+    },
+  });
+  for (const match of body.matchAll(/^ {0,3}\$\$[ \t]*(?:\n([\s\S]*?)^ {0,3}\$\$|(.+?)\$\$)[ \t]*(?=\n|$)/gm)) {
+    if (!code.some((range) => range.from <= match.index && range.to > match.index)) {
+      add("math", match.index, match.index + match[0].length, (match[1] ?? match[2]).trim(), true);
+    }
+  }
+
+  const blocks: Enhancement[] = [];
+  for (const item of ranges.filter((range) => range.block).sort((a, b) => a.from - b.from || b.to - a.to)) {
+    if (item.from >= (blocks.at(-1)?.to ?? 0)) blocks.push(item);
+  }
+  let blockIndex = 0;
+  const inline = ranges.filter((item) => !item.block).filter((item) => {
+    while (blocks[blockIndex]?.to <= item.from) blockIndex++;
+    return !blocks[blockIndex] || blocks[blockIndex].from >= item.to;
+  });
+  const items = [...blocks, ...inline];
+  return Decoration.set(items.filter((item) => !focused ||
+    !state.selection.ranges.some((range) => range.from <= item.to && range.to >= item.from))
+    .map((item) => Decoration.replace({ widget: new PreviewWidget(item), block: item.block }).range(item.from, item.to)), true);
+}
+
+export function markdownEnhancements(resolveEmbed: EmbedResolver) {
+  const field = StateField.define({
+    create: (state) => ({ focused: false, decorations: buildPreviews(state, false, resolveEmbed) }),
+    update(previous, transaction) {
+      const focus = transaction.effects.find((effect) => effect.is(focusedEffect));
+      const refresh = transaction.effects.some((effect) => effect.is(refreshMarkdownEmbeds));
+      if (!focus && !refresh && !transaction.selection && !transaction.docChanged &&
+        syntaxTree(transaction.startState) === syntaxTree(transaction.state)) return previous;
+      const focused = focus?.value ?? previous.focused;
+      return { focused, decorations: buildPreviews(transaction.state, focused, resolveEmbed) };
+    },
+    provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+  });
+  return [field, EditorView.focusChangeEffect.of((_state, focused) => focusedEffect.of(focused))];
+}
