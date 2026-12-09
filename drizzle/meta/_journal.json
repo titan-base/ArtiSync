@@ -29,6 +29,41 @@
       "when": 1795489134339,
       "tag": "0003_widen_passkey_counter",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795757093958,
+      "tag": "0004_personal_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795760606903,
+      "tag": "0005_document_trash",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796349134547,
+      "tag": "0006_document_version_message",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796698769230,
+      "tag": "0007_personal_document_consistency",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796777755046,
+      "tag": "0008_expire_document_save_requests",
+      "breakpoints": true
     }
   ]
 }
