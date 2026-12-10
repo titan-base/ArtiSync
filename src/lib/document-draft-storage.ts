@@ -72,18 +72,20 @@ export function notifyDocumentSignOut(ownerId: string, discard = false) {
   const key = documentDraftSignOutKey(ownerId);
   const action = discard ? "discard" : "sign-out";
   window.dispatchEvent(new CustomEvent(key, { detail: action }));
-  localStorage.setItem(key, action);
-  localStorage.removeItem(key);
+  try {
+    localStorage.setItem(key, action);
+    localStorage.removeItem(key);
+  } catch {
+    // The local event and session checks still signal sign-out.
+  }
 }
 
 export function discardDocumentDraftsAfterSignOut(ownerId: string) {
-  try {
-    notifyDocumentSignOut(ownerId, true);
-  } finally {
-    let failed = false;
-    for (const draftKey of documentDraftKeys(ownerId, true)) {
-      try { removeDocumentDraft(draftKey); } catch { failed = true; }
-    }
-    if (failed) throw new Error("Could not discard document drafts");
+  let failed = false;
+  for (const draftKey of documentDraftKeys(ownerId, true)) {
+    try { removeDocumentDraft(draftKey); } catch { failed = true; }
   }
+  clearDocumentDraftMemory(ownerId);
+  notifyDocumentSignOut(ownerId, true);
+  if (failed) throw new Error("Could not discard document drafts");
 }

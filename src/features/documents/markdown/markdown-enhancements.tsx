@@ -23,6 +23,7 @@ type Enhancement = {
 };
 
 const roots = new WeakMap<HTMLElement, Root>();
+const latestItems = new WeakMap<HTMLElement, Enhancement>();
 const focusedEffect = StateEffect.define<boolean>();
 export const refreshMarkdownEmbeds = StateEffect.define<null>();
 
@@ -32,8 +33,14 @@ class PreviewWidget extends WidgetType {
   eq(other: PreviewWidget) {
     const a = this.item;
     const b = other.item;
-    return a.kind === b.kind && a.from === b.from && a.to === b.to && a.raw === b.raw &&
+    return a.kind === b.kind && a.block === b.block && a.raw === b.raw &&
       a.embed?.title === b.embed?.title && a.embed?.body === b.embed?.body;
+  }
+
+  updateDOM(element: HTMLElement, _view: EditorView, previous: this) {
+    if (!this.eq(previous)) return false;
+    latestItems.set(element, this.item);
+    return true;
   }
 
   toDOM(view: EditorView) {
@@ -42,10 +49,20 @@ class PreviewWidget extends WidgetType {
     if (item.block) element.className = "mx-2 rounded-md border border-slate-200 bg-white p-3";
     const root = createRoot(element);
     roots.set(element, root);
+    latestItems.set(element, item);
+
+    function currentRange() {
+      if (!view.contentDOM.contains(element)) return;
+      const current = latestItems.get(element) ?? item;
+      const from = view.posAtDOM(element);
+      const to = from + current.raw.length;
+      if (view.state.sliceDoc(from, to) === current.raw) return { from, to };
+    }
 
     function reveal() {
-      if (view.state.sliceDoc(item.from, item.to) !== item.raw) return;
-      view.dispatch({ selection: { anchor: item.from }, scrollIntoView: true });
+      const range = currentRange();
+      if (!range) return;
+      view.dispatch({ selection: { anchor: range.from }, scrollIntoView: true });
       view.focus();
     }
 
@@ -55,9 +72,10 @@ class PreviewWidget extends WidgetType {
     }
 
     function updateProperties(source: string) {
-      if (view.state.sliceDoc(item.from, item.to) !== item.raw) return;
+      const range = currentRange();
+      if (!range) return;
       view.dispatch({ changes: {
-        from: item.from, to: item.to, insert: source ? `---\n${source}\n---` : "---\n---",
+        ...range, insert: source ? `---\n${source}\n---` : "---\n---",
       }, userEvent: "input.properties" });
     }
 
@@ -99,7 +117,7 @@ class PreviewWidget extends WidgetType {
   }
 }
 
-function buildPreviews(state: EditorState, focused: boolean, resolveEmbed: EmbedResolver) {
+function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
   const body = state.doc.toString();
   const ranges: Enhancement[] = [];
   const code: Array<{ from: number; to: number }> = [];
@@ -158,7 +176,10 @@ function buildPreviews(state: EditorState, focused: boolean, resolveEmbed: Embed
     while (blocks[blockIndex]?.to <= item.from) blockIndex++;
     return !blocks[blockIndex] || blocks[blockIndex].from >= item.to;
   });
-  const items = [...blocks, ...inline];
+  return [...blocks, ...inline];
+}
+
+function buildPreviews(state: EditorState, focused: boolean, items: Enhancement[]) {
   return Decoration.set(items.filter((item) => !focused ||
     !state.selection.ranges.some((range) => range.from <= item.to && range.to >= item.from))
     .map((item) => Decoration.replace({ widget: new PreviewWidget(item), block: item.block }).range(item.from, item.to)), true);
@@ -166,14 +187,18 @@ function buildPreviews(state: EditorState, focused: boolean, resolveEmbed: Embed
 
 export function markdownEnhancements(resolveEmbed: EmbedResolver) {
   const field = StateField.define({
-    create: (state) => ({ focused: false, decorations: buildPreviews(state, false, resolveEmbed) }),
+    create(state) {
+      const items = readEnhancements(state, resolveEmbed);
+      return { focused: false, items, decorations: buildPreviews(state, false, items) };
+    },
     update(previous, transaction) {
       const focus = transaction.effects.find((effect) => effect.is(focusedEffect));
       const refresh = transaction.effects.some((effect) => effect.is(refreshMarkdownEmbeds));
-      if (!focus && !refresh && !transaction.selection && !transaction.docChanged &&
-        syntaxTree(transaction.startState) === syntaxTree(transaction.state)) return previous;
+      const needsParse = refresh || transaction.docChanged || syntaxTree(transaction.startState) !== syntaxTree(transaction.state);
+      if (!focus && !transaction.selection && !needsParse) return previous;
       const focused = focus?.value ?? previous.focused;
-      return { focused, decorations: buildPreviews(transaction.state, focused, resolveEmbed) };
+      const items = needsParse ? readEnhancements(transaction.state, resolveEmbed) : previous.items;
+      return { focused, items, decorations: buildPreviews(transaction.state, focused, items) };
     },
     provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
   });

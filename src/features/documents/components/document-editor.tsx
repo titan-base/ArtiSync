@@ -3,11 +3,13 @@ import type { DocumentContent } from "@/server/domain/documents/documents";
 import type { EmbeddedDocument } from "../markdown/markdown-embedded-content";
 import { MarkdownLiveEditor } from "./markdown-live-editor";
 
-export function DocumentEditor({ id, content, renameRequest, anchor, headingJump, embedDocuments, onOpenWiki, onChange }: {
+export function DocumentEditor({ id, content, renameRequest, anchor, onAnchorConsumed, replacement, headingJump, embedDocuments, onOpenWiki, onChange }: {
   id: string;
   content: DocumentContent;
   renameRequest?: number;
-  anchor?: string;
+  anchor?: { name: string };
+  onAnchorConsumed: (anchor: { name: string }) => void;
+  replacement?: number;
   headingJump?: { position: number };
   embedDocuments: readonly EmbeddedDocument[];
   onOpenWiki: (target: string) => boolean;
@@ -27,6 +29,7 @@ export function DocumentEditor({ id, content, renameRequest, anchor, headingJump
         onChange={(event) => onChange({ ...content, title: event.target.value })}
         className="mb-5 w-full rounded-md border border-transparent bg-white px-2 py-1 text-2xl font-semibold tracking-tight text-slate-950 hover:border-slate-200 focus:border-violet-300 focus:outline-none sm:text-3xl" />
       <MarkdownLiveEditor id={id} title={content.title} body={content.body} initialAnchor={anchor} embedDocuments={embedDocuments}
+        onAnchorConsumed={onAnchorConsumed} replacement={replacement}
         headingJump={headingJump} onOpenWiki={onOpenWiki} onChange={(body) => onChange({ ...content, body })} />
     </article>
   );

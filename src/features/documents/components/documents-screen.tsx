@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { DocumentLink as Link } from "./document-link";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
@@ -8,7 +8,7 @@ import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds
 import { requestDocuments } from "../api/documents-api";
 import { fetchDocumentContents, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
-import { wikiEmbedTitles } from "../markdown/obsidian-markdown";
+import { normalizeWikiTitle, wikiEmbedTitles } from "../markdown/obsidian-markdown";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
 import { DocumentPane } from "./document-pane";
@@ -34,6 +34,17 @@ const formLabels = {
   document: "新規文書のタイトル",
   rename: "フォルダ名を変更",
 };
+
+function useWorkspaceEntries(entries: readonly DocumentListing[], folders: readonly DocumentFolder[], vaultId?: string) {
+  return useMemo(() => {
+    const vaultFolderIds = getVaultFolderIds(folders, vaultId ?? null);
+    return {
+      visibleEntries: entries.filter((item) => item.folderId ? vaultFolderIds.has(item.folderId) : !vaultId)
+        .sort((a, b) => a.position - b.position),
+      workspaceFolders: folders.filter((item) => vaultFolderIds.has(item.id)),
+    };
+  }, [entries, folders, vaultId]);
+}
 
 export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   ownerId: string;
@@ -64,6 +75,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const [tabs, setTabs] = useState<{ activeId?: string; ids: string[] }>({ ids: [] });
   const historyPanelId = useId();
   const [wikiAnchor, setWikiAnchor] = useState<{ id: string; name: string }>();
+  const [remoteReplacement, setRemoteReplacement] = useState<{ id: string; version: number }>();
 
   const folderParam = params.get("folder");
   const documentParam = params.get("document");
@@ -78,9 +90,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const trail = getFolderTrail(folders, folderId);
   const vault = trail[0];
   const vaults = folders.filter((item) => item.parentId === null);
-  const vaultFolderIds = getVaultFolderIds(folders, vault?.id ?? null);
-  const visibleEntries = entries.filter((item) => item.folderId ? vaultFolderIds.has(item.folderId) : !vault)
-    .sort((a, b) => a.position - b.position);
+  const { visibleEntries, workspaceFolders } = useWorkspaceEntries(entries, folders, vault?.id);
   const rightEntry = entry ? visibleEntries.find((item) => item.id === rightId && item.id !== entry.id) : undefined;
   const sideEntry = rightEntry && sideDocumentId === rightEntry.id ? rightEntry : entry;
   const openTabs = tabs.ids.flatMap((id) => {
@@ -143,7 +153,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, discard, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry);
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, discard, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry, entries);
   const workspaceId = vault?.id ?? "root";
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const vaultPanel = sideView === "tags" || sideView === "properties";
@@ -208,11 +218,11 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     updateEntry(latest);
   }
 
-  const embedDocuments = visibleEntries.flatMap((item) => {
+  const embedDocuments = useMemo(() => visibleEntries.flatMap((item) => {
     const draft = drafts[item.id];
     const body = draft?.body ?? item.body;
     return body === undefined ? [] : [{ id: item.id, title: draft?.title ?? item.title, body }];
-  });
+  }), [visibleEntries, drafts]);
   function openWiki(target: string, source: DocumentEntry, onRight: boolean) {
     const [name, ...fragment] = target.split("#");
     if (!name.trim() && fragment.length) {
@@ -221,7 +231,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       setOutlineJump({ id: source.id, position: anchor.from });
       return true;
     }
-    const matching = visibleEntries.filter((item) => item.title.normalize().toLowerCase() === name.trim().normalize().toLowerCase());
+    const matching = visibleEntries.filter((item) => item.title.normalize().toLowerCase() === normalizeWikiTitle(name));
     if (matching.length !== 1) return false;
     const match = matching[0];
     const anchor = fragment.join("#").trim();
@@ -247,9 +257,19 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       embedDocuments={embedDocuments}
       headingJump={outlineJump?.id === target.id ? outlineJump : undefined}
       onRename={() => renameDocument(target)}
-      anchor={wikiAnchor?.id === target.id ? wikiAnchor.name : undefined} onOpenWiki={(link) => openWiki(link, loadedTarget, Boolean(onClose))}
-      onChange={(value) => change(loadedTarget, value)} onResume={resume} onAcceptRemote={acceptRemote} onSave={() => save(target.id)}
+      anchor={wikiAnchor?.id === target.id ? wikiAnchor : undefined}
+      onAnchorConsumed={(anchor) => setWikiAnchor((previous) => previous === anchor ? undefined : previous)}
+      replacement={remoteReplacement?.id === target.id ? remoteReplacement.version : undefined}
+      onOpenWiki={(link) => openWiki(link, loadedTarget, Boolean(onClose))}
+      onChange={(value) => change(loadedTarget, value)} onResume={resume} onAcceptRemote={(remote) => {
+        markRemoteReplacement(remote.id);
+        acceptRemote(remote);
+      }} onSave={() => save(target.id)}
       onDelete={() => deleteDocument(target)} onClose={onClose} />;
+  }
+
+  function markRemoteReplacement(id: string) {
+    setRemoteReplacement((previous) => ({ id, version: (previous?.version ?? 0) + 1 }));
   }
 
   function openRight(target: DocumentSummary) {
@@ -303,6 +323,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       }
       setRightId((previous) => previous === target.id || previous === rightEntry?.id && entry?.id === target.id ? undefined : previous);
       discard(target.id);
+      setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => id !== target.id) }));
+      setPinnedTabs((previous) => previous.filter((id) => id !== target.id));
+      setWikiAnchor((previous) => previous?.id === target.id ? undefined : previous);
       setEntries((previous) => previous.filter((item) => item.id !== target.id));
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : "文書を削除できませんでした。");
@@ -377,7 +400,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
           }}
           searchStatus={missingWorkspace && bodySearchVault === workspaceId ? searchError ?? "本文を読み込み中…" : undefined}
           onRetrySearch={searchError ? () => { openLoad.retry(); workspaceLoad.retry(); } : undefined}
-          folders={folders.filter((item) => vaultFolderIds.has(item.id))}
+          folders={workspaceFolders}
           entries={visibleEntries}
           folderId={folderId} documentId={entry?.id}
           rightDocumentId={rightEntry?.id} rightPane={rightEntry && renderPane(rightEntry, () => {
@@ -443,7 +466,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
               {sideView === "history" && sideEntry.body !== undefined && <DocumentHistory key={sideEntry.id}
                 entry={{ ...sideEntry, body: sideEntry.body }} draft={drafts[sideEntry.id]}
                 onRefreshDocument={() => refreshDocument(sideEntry.id)}
-                onRestore={updateEntry} />}
+                onRestore={(restored) => {
+                  markRemoteReplacement(restored.id);
+                  updateEntry(restored);
+                }} />}
               {(sideEntry.body === undefined || (sideView === "backlinks" || vaultPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
                 {searchError && <button type="button" className="ml-2 underline" onClick={() => { openLoad.retry(); workspaceLoad.retry(); }}>再試行</button>}
               </p>}

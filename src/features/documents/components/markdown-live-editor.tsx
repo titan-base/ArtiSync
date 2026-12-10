@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
-import { Annotation, EditorSelection, EditorState, Transaction } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorSelection, EditorState, Transaction, type Text } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { markdownDecorations, markdownEditorTheme } from "../markdown/markdown-decorations";
 import { findMarkdownAnchor, markdownFrontMatter, resolveEmbed, type EmbeddedDocument } from "../markdown/markdown-embedded-content";
@@ -13,6 +13,7 @@ import { obsidianMarkdown } from "../markdown/obsidian-markdown";
 import { MarkdownToolbar, formatSelection, primaryTools, type MarkdownTool } from "./markdown-toolbar";
 import { MarkdownTableMenu } from "./markdown-table-menu";
 import { MarkdownNavigation } from "./markdown-navigation";
+import { rebaseMarkdownTextChange } from "../markdown/markdown-text-change";
 
 const syncFromProps = Annotation.define<boolean>();
 
@@ -73,11 +74,13 @@ function jumpToAnchor(view: EditorView, anchor: string) {
   return true;
 }
 
-export function MarkdownLiveEditor({ id, title, body, initialAnchor, headingJump, embedDocuments, onOpenWiki, onChange }: {
+export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorConsumed, replacement, headingJump, embedDocuments, onOpenWiki, onChange }: {
   id: string;
   title: string;
   body: string;
-  initialAnchor?: string;
+  initialAnchor?: { name: string };
+  onAnchorConsumed: (anchor: { name: string }) => void;
+  replacement?: number;
   headingJump?: { position: number };
   embedDocuments: readonly EmbeddedDocument[];
   onOpenWiki?: (target: string) => boolean;
@@ -89,6 +92,9 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, headingJump
   const notifyChange = useRef(onChange);
   const openWiki = useRef(onOpenWiki);
   const embedContext = useRef({ id, title, embedDocuments });
+  const previousReplacement = useRef(replacement);
+  const syncBody = useRef<((body: string, remote: boolean) => void) | null>(null);
+  const consumeAnchor = useEffectEvent(onAnchorConsumed);
   const [inTable, setInTable] = useState(false);
   const [navigation, setNavigation] = useState<"search">();
   const [linkError, setLinkError] = useState("");
@@ -100,6 +106,30 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, headingJump
 
   useEffect(() => {
     if (!host.current) return;
+    let compositionFrame: number | undefined;
+    let pending: { base: Text; body: string; local: ChangeSet; remote: boolean } | undefined;
+
+    function applyBody(base: Text, body: string, local: ChangeSet, remote: boolean) {
+      const changes = rebaseMarkdownTextChange(base, body, local);
+      if (changes && !changes.empty) {
+        view.dispatch({ changes, annotations: [syncFromProps.of(true), Transaction.addToHistory.of(!remote)] });
+      }
+      if (!local.empty) notifyChange.current(view.state.doc.toString());
+    }
+
+    function flushPending() {
+      if (!pending) return;
+      if (view.composing) {
+        compositionFrame ??= requestAnimationFrame(() => {
+          compositionFrame = undefined;
+          flushPending();
+        });
+        return;
+      }
+      const { base, body, local, remote } = pending;
+      pending = undefined;
+      applyBody(base, body, local, remote);
+    }
     const view = new EditorView({
       parent: host.current,
       state: EditorState.create({
@@ -150,15 +180,35 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, headingJump
               setInTable(canEditMarkdownTable(update.state));
             }
             if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(syncFromProps))) {
-              notifyChange.current(update.state.doc.toString());
+              if (pending) {
+                pending.local = pending.local.compose(update.changes);
+              } else {
+                notifyChange.current(update.state.doc.toString());
+              }
             }
           }),
         ],
       }),
     });
     editor.current = view;
+    syncBody.current = (body, remote) => {
+      const doc = view.state.doc;
+      if (!pending && doc.toString() === body) return;
+      const normalized = view.state.toText(body).toString();
+      if (pending) {
+        if (pending.body !== normalized || remote) {
+          pending.body = normalized;
+          pending.remote = remote;
+        }
+      } else {
+        pending = { base: doc, local: ChangeSet.empty(doc.length), body: normalized, remote };
+      }
+      flushPending();
+    };
     return () => {
       editor.current = null;
+      syncBody.current = null;
+      if (compositionFrame !== undefined) cancelAnimationFrame(compositionFrame);
       view.destroy();
     };
   }, []);
@@ -167,23 +217,25 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, headingJump
     const previous = embedContext.current;
     embedContext.current = { id, title, embedDocuments };
     if (previous.id !== id || previous.title !== title || previous.embedDocuments.length !== embedDocuments.length ||
-      previous.embedDocuments.some((item, index) => item !== embedDocuments[index])) {
+      previous.embedDocuments.some((item, index) => {
+        const next = embedDocuments[index];
+        return item.id !== next.id || item.title !== next.title || (item.id !== id && item.body !== next.body);
+      })) {
       editor.current?.dispatch({ effects: refreshMarkdownEmbeds.of(null) });
     }
   }, [id, title, embedDocuments]);
 
   useEffect(() => {
-    if (editor.current && initialAnchor) jumpToAnchor(editor.current, initialAnchor);
-  }, [initialAnchor]);
+    const remote = replacement !== undefined && replacement !== previousReplacement.current;
+    previousReplacement.current = replacement;
+    syncBody.current?.(body, remote);
+  }, [body, replacement]);
 
   useEffect(() => {
-    const view = editor.current;
-    if (!view || view.state.doc.toString() === body) return;
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: body },
-      annotations: [syncFromProps.of(true), Transaction.addToHistory.of(false)],
-    });
-  }, [body]);
+    if (!editor.current || !initialAnchor) return;
+    jumpToAnchor(editor.current, initialAnchor.name);
+    consumeAnchor(initialAnchor);
+  }, [initialAnchor]);
 
   useEffect(() => {
     const view = editor.current;

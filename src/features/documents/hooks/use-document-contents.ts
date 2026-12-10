@@ -37,6 +37,7 @@ export function useDocumentContents(key: string, entries: DocumentListing[], app
           incomplete ||= loaded.length !== batch.length;
         }
         if (incomplete) setError({ key, message: "一部の文書を取得できませんでした。" });
+        else setError((previous) => previous?.key === key ? undefined : previous);
       } catch (failure) {
         if (!controller.signal.aborted) setError({ key, message: failure instanceof Error ? failure.message : "文書の取得に失敗しました。" });
       }

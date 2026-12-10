@@ -24,7 +24,7 @@ export function getFolderTrail(folders: DocumentFolder[], id: string | null) {
   return trail;
 }
 
-export function getVaultFolderIds(folders: DocumentFolder[], rootId: string | null) {
+export function getVaultFolderIds(folders: readonly DocumentFolder[], rootId: string | null) {
   const ids = new Set<string>();
   if (!rootId) return ids;
 

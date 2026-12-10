@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { DocumentContent, DocumentEntry, DocumentVersionSummary } from "@/server/domain/documents/documents";
 import { requestDocuments } from "../api/documents-api";
 import { DocumentDiff } from "./document-diff";
@@ -13,8 +13,10 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
   onRefreshDocument: () => Promise<void>;
 }) {
   const id = entry.id;
-  const [versions, setVersions] = useState<DocumentVersionSummary[]>();
-  const [lookahead, setLookahead] = useState<DocumentVersionSummary>();
+  const [page, setPage] = useState<{ items: DocumentVersionSummary[]; lookahead?: DocumentVersionSummary }>();
+  const versions = page?.items;
+  const lookahead = page?.lookahead;
+  const loadMoreController = useRef<AbortController | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [contents, setContents] = useState<Record<number, DocumentContent>>({});
   const [contentError, setContentError] = useState("");
@@ -54,15 +56,18 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
   useEffect(() => {
     const controller = new AbortController();
     requestDocuments(`/${id}/versions`, { signal: controller.signal }).then(({ data }) => {
-      setVersions(data.items);
-      setLookahead(data.lookahead);
+      if (!controller.signal.aborted) setPage(data);
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
       setError(failure instanceof Error ? failure.message : "履歴の取得に失敗しました。");
     }).finally(() => {
       if (!controller.signal.aborted) setPending(false);
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      loadMoreController.current?.abort();
+      loadMoreController.current = null;
+    };
   }, [id, refresh]);
 
   useEffect(() => {
@@ -79,7 +84,14 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     return () => controller.abort();
   }, [id, versionKey, refresh]);
 
+  function cancelLoadMore() {
+    loadMoreController.current?.abort();
+    loadMoreController.current = null;
+    setLoadingMore(false);
+  }
+
   function refreshHistory() {
+    cancelLoadMore();
     setPending(true);
     setError("");
     setContentError("");
@@ -87,6 +99,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
   }
 
   async function refreshDocumentAndHistory() {
+    cancelLoadMore();
     setPending(true);
     setRecordError("");
     try {
@@ -100,16 +113,22 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
 
   async function loadMore() {
     const cursor = versions?.at(-1)?.revision;
-    if (!cursor || loadingMore || pending) return;
+    if (!cursor || loadMoreController.current || pending) return;
+    const controller = new AbortController();
+    loadMoreController.current = controller;
     setLoadingMore(true);
     try {
-      const { data } = await requestDocuments(`/${id}/versions?before=${cursor}`);
-      setVersions((previous) => previous?.at(-1)?.revision === cursor ? [...previous, ...data.items] : previous);
-      setLookahead(data.lookahead);
+      const { data } = await requestDocuments(`/${id}/versions?before=${cursor}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setPage((previous) => !controller.signal.aborted && previous?.items.at(-1)?.revision === cursor
+        ? { items: [...previous.items, ...data.items], lookahead: data.lookahead } : previous);
     } catch (failure) {
-      setContentError(failure instanceof Error ? failure.message : "以前の履歴を取得できませんでした。");
+      if (!controller.signal.aborted) setContentError(failure instanceof Error ? failure.message : "以前の履歴を取得できませんでした。");
     } finally {
-      setLoadingMore(false);
+      if (loadMoreController.current === controller) {
+        loadMoreController.current = null;
+        setLoadingMore(false);
+      }
     }
   }
 

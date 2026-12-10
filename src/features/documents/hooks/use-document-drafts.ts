@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { DocumentContent, DocumentEntry } from "@/server/domain/documents/documents";
+import type { DocumentContent, DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
 import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
   removeDocumentDraft, writeDocumentDraft } from "@/lib/document-draft-storage";
 import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
-import { fetchDocumentContents } from "./use-document-contents";
 
 type Draft = DocumentContent & { revision: number };
 type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
@@ -24,11 +23,23 @@ async function sendSave(id: string, attempt: SaveAttempt) {
   }
 }
 
-export function useDocumentDrafts(ownerId: string, documentKey: string, deletingId: string | undefined, updateEntry: (entry: DocumentEntry) => void) {
+export function useDocumentDrafts(ownerId: string, documentKey: string, deletingId: string | undefined,
+  updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[]) {
   const session = authClient.useSession();
   const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [draftState, setDraftState] = useState<{ drafts: Record<string, Draft>; errors: Record<string, string> }>({
+    drafts: {}, errors: {},
+  });
+  const { drafts, errors } = draftState;
+  const setDrafts = useCallback((update: (previous: Record<string, Draft>) => Record<string, Draft>) => {
+    setDraftState((previous) => ({ ...previous, drafts: update(previous.drafts) }));
+  }, []);
+  const setErrors = useCallback((update: (previous: Record<string, string>) => Record<string, string>) => {
+    setDraftState((previous) => ({ ...previous, errors: update(previous.errors) }));
+  }, []);
+  const entriesRef = useRef(entries);
+  useLayoutEffect(() => { entriesRef.current = entries; }, [entries]);
   const [ready, setReady] = useState(false);
   const [recoveryError, setRecoveryError] = useState(false);
   const knownDrafts = useRef<Record<string, Draft>>({});
@@ -43,7 +54,6 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
   const inFlight = useRef(new Set<string>());
   const attempts = useRef(new Map<string, SaveAttempt>());
   const timers = useRef(new Map<string, { draft: Draft; handle: number }>());
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const [conflicts, setConflicts] = useState<Record<string, DocumentEntry>>({});
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -191,10 +201,10 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
 
   function change(entry: DocumentEntry, content: DocumentContent) {
     if (deletingId === entry.id || signedOut.current) return;
-    const isSaving = inFlight.current.has(entry.id) || attempts.current.has(entry.id);
+    const mustResolveSave = inFlight.current.has(entry.id) || attempts.current.has(entry.id);
     setDrafts((previous) => {
       const next = { ...previous };
-      if (!isSaving && entry.title === content.title && entry.body === content.body) {
+      if (!mustResolveSave && entry.title === content.title && entry.body === content.body) {
         delete next[entry.id];
       } else {
         next[entry.id] = { ...content, revision: previous[entry.id]?.revision ?? entry.revision };
@@ -254,17 +264,13 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     try {
       const { status, data } = await sendSave(id, attempt);
       const saved: DocumentEntry = data;
+      attempts.current.delete(id);
+      updateEntry(saved);
       if (status === 409) {
-        const [latest] = await fetchDocumentContents([id]);
-        if (!latest) throw new Error("最新の保存内容を取得できませんでした。下書きは保持されています。");
-        attempts.current.delete(id);
-        updateEntry(latest);
-        setConflicts((previous) => ({ ...previous, [id]: latest }));
+        setConflicts((previous) => ({ ...previous, [id]: saved }));
         return;
       }
 
-      attempts.current.delete(id);
-      updateEntry(saved);
       setDrafts((previous) => {
         const current = previous[id];
         if (!current) return previous;
@@ -273,14 +279,24 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
         return next;
       });
     } catch (failure) {
-      if (failure instanceof DocumentRequestError && (failure.status === 400 || failure.status === 422)) {
-        attempts.current.delete(id);
-        setDrafts((previous) => previous[id] ? { ...previous, [id]: { ...previous[id] } } : previous);
-      }
-      setErrors((previous) => ({
-        ...previous,
-        [id]: failure instanceof Error ? failure.message : "保存に失敗しました。",
-      }));
+      const rejected = failure instanceof DocumentRequestError &&
+        ((failure.status >= 400 && failure.status < 500) || failure.status === 500);
+      if (rejected) attempts.current.delete(id);
+      const baseline = entriesRef.current.find((entry) => entry.id === id);
+      const message = failure instanceof Error ? failure.message : "保存に失敗しました。";
+      setDraftState((previous) => {
+        const current = previous.drafts[id];
+        if (!current) return previous;
+        const errors = { ...previous.errors };
+        if (rejected && current.title.trim() === baseline?.title && current.body === baseline?.body) {
+          const drafts = { ...previous.drafts };
+          delete drafts[id];
+          delete errors[id];
+          return { drafts, errors };
+        }
+        errors[id] = message;
+        return { drafts: rejected ? { ...previous.drafts } : previous.drafts, errors };
+      });
     } finally {
       inFlight.current.delete(id);
       setSavingIds(new Set(inFlight.current));
@@ -313,7 +329,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     });
     window.addEventListener("online", retryOnReconnect);
     return () => window.removeEventListener("online", retryOnReconnect);
-  }, []);
+  }, [setErrors]);
 
   useEffect(() => {
     const scheduled = timers.current;

@@ -1,15 +1,6 @@
 import { useState } from "react";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
-
-type PropertyValue = string | number | boolean | null | string[];
-
-export function updateMarkdownProperty(source: string, key: string, value: PropertyValue | undefined) {
-  const yaml = parseDocument(source, { uniqueKeys: true });
-  if (yaml.errors.length || (yaml.contents && !isMap(yaml.contents))) return;
-  if (value === undefined) yaml.delete(key);
-  else yaml.set(key, value);
-  return yaml.toString().trimEnd();
-}
+import { updateMarkdownProperty, type PropertyValue } from "../markdown/markdown-property";
 
 export function MarkdownProperties({ source, onChange }: { source: string; onChange?: (value: string) => void }) {
   const yaml = parseDocument(source, { uniqueKeys: true });
@@ -63,7 +54,12 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
                     defaultValue={scalar ?? ""} onBlur={(event) => {
                       const next = event.target.value;
                       if (next === String(scalar ?? "")) return;
-                      write(key, typeof scalar === "number" ? (next === "" ? null : Number(next)) : next);
+                      if (typeof scalar === "number" && next !== "") {
+                        const parsed = Number(next);
+                        if (Number.isFinite(parsed)) write(key, parsed);
+                      } else {
+                        write(key, typeof scalar === "number" ? null : next);
+                      }
                     }} className="w-full rounded border border-slate-200 px-2 py-1" />
                 ) : <span className="break-words">{editableText ? String(scalar ?? "") : "複合値"}</span>}
               </dd>

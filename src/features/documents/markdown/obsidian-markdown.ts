@@ -100,6 +100,10 @@ export function withPreviewWikiLinks(body: string, includeEmbeds = false) {
   return parts.join("") + body.slice(previous);
 }
 
+export function normalizeWikiTitle(title: string) {
+  return title.trim().replace(/\.md$/i, "").normalize().toLowerCase();
+}
+
 export function wikiLinkTargets(body: string) {
   const targets = new Set<string>();
   readingParser.parse(body).iterate({
@@ -107,7 +111,8 @@ export function wikiLinkTargets(body: string) {
       if (name !== "WikiLink" && name !== "WikiEmbed") return;
       const { target: path } = splitWikiLabel(body.slice(from + (name === "WikiEmbed" ? 3 : 2), to - 2));
       const [target] = path.split("#", 1);
-      if (target.trim()) targets.add(target.trim().normalize().toLowerCase());
+      const title = normalizeWikiTitle(target);
+      if (title) targets.add(title);
       return false;
     },
   });
@@ -120,7 +125,7 @@ export function wikiEmbedTitles(body: string) {
     enter({ name, from, to }) {
       if (name !== "WikiEmbed") return;
       const { target } = splitWikiLabel(body.slice(from + 3, to - 2));
-      const title = target.split("#", 1)[0].trim().replace(/\.md$/i, "").normalize().toLowerCase();
+      const title = normalizeWikiTitle(target.split("#", 1)[0]);
       if (title) titles.add(title);
       return false;
     },

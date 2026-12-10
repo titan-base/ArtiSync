@@ -5,7 +5,7 @@ import { DocumentActions } from "./document-actions";
 import { DocumentEditor } from "./document-editor";
 import { MarkdownPreview } from "./markdown-preview";
 
-export function DocumentPane({ entry, draft, conflict, error, saving, deleting, recovery, renameRequest, anchor, embedDocuments, headingJump, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
+export function DocumentPane({ entry, draft, conflict, error, saving, deleting, recovery, renameRequest, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
   conflict?: DocumentEntry;
@@ -14,7 +14,9 @@ export function DocumentPane({ entry, draft, conflict, error, saving, deleting, 
   deleting: boolean;
   recovery?: ReactNode;
   renameRequest?: number;
-  anchor?: string;
+  anchor?: { name: string };
+  onAnchorConsumed: (anchor: { name: string }) => void;
+  replacement?: number;
   embedDocuments: readonly EmbeddedDocument[];
   headingJump?: { position: number };
   onRename: () => void;
@@ -34,7 +36,7 @@ export function DocumentPane({ entry, draft, conflict, error, saving, deleting, 
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <span title={content.title} className="mr-auto min-w-0 truncate text-sm font-semibold text-slate-800">{content.title}</span>
         <DocumentActions id={entry.id} title={content.title} dirty={Boolean(draft)} saving={saving}
-          blocked={Boolean(conflict)} deleting={deleting} saveFailed={Boolean(error)} onSave={onSave} onDelete={onDelete}
+          blocked={Boolean(conflict)} deleting={deleting} saveFailed={Boolean(draft && error)} onSave={onSave} onDelete={onDelete}
           reading={reading}
           onReading={() => setReadingView(reading ? undefined : { jump: headingJump, rename: renameRequest })}
           onRename={() => { setReadingView(undefined); onRename(); }} />
@@ -72,6 +74,7 @@ export function DocumentPane({ entry, draft, conflict, error, saving, deleting, 
         </article>}
         <div hidden={reading}>
           <DocumentEditor id={entry.id} content={content} renameRequest={renameRequest} anchor={anchor} embedDocuments={embedDocuments}
+            onAnchorConsumed={onAnchorConsumed} replacement={replacement}
             headingJump={headingJump} onOpenWiki={onOpenWiki} onChange={onChange} />
         </div>
       </div>
