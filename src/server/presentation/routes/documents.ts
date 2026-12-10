@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
-import type { createDocumentService } from "../../application/documents/documents";
-import { documentHistoryPageSize, maxDocumentBytes } from "../../domain/documents/documents";
+import { documentHistoryPageSize, maxDocumentBytes, type createDocumentService } from "../../application/documents/documents";
 
 const id = z.uuid();
 const title = z.string().trim().min(1).max(120).refine((value) => !value.includes("\u0000"));
@@ -16,7 +15,10 @@ const saveInput = z.object({
   requestId: id,
 });
 const revisionField = z.number().int().positive().max(2147483647);
-const versionInput = z.object({ revision: revisionField, message: z.string().trim().min(1).max(240) });
+const versionInput = z.object({
+  revision: revisionField,
+  message: z.string().trim().min(1).max(240).refine((value) => !value.includes("\u0000")),
+});
 const restoreInput = z.object({ revision: revisionField, source: revisionField });
 const placementInput = z.object({ parentId: id.nullable(), beforeId: id.optional() });
 

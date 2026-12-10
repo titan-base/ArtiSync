@@ -2,9 +2,12 @@ import { PHASE_PRODUCTION_BUILD } from "next/constants";
 import { deleteExpiredDocumentSaveRequests } from "./documents";
 
 const cleanupIntervalMs = 60 * 60 * 1000;
+const cleanupStarted = Symbol.for("artisync.documentSaveRequestCleanupStarted");
+const cleanupState: typeof globalThis & { [cleanupStarted]?: boolean } = globalThis;
 
 export function startDocumentSaveRequestCleanup() {
-  if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD) return;
+  if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD || cleanupState[cleanupStarted]) return;
+  cleanupState[cleanupStarted] = true;
 
   async function cleanup() {
     try {

@@ -43,15 +43,75 @@ export interface PersonalDocumentRepository {
   createVault(ownerId: string, name: string): Promise<DocumentFolder>;
   createFolder(ownerId: string, parentId: string, name: string): Promise<DocumentFolder | null>;
   renameFolder(ownerId: string, id: string, name: string): Promise<DocumentFolder | null>;
-  deleteFolder(ownerId: string, id: string): Promise<"deleted" | "missing" | "not-empty">;
   deleteDocument(ownerId: string, id: string): Promise<boolean>;
   listDeleted(ownerId: string): Promise<Array<Pick<DocumentEntry, "id" | "title" | "folderId">>>;
-  restoreDocument(ownerId: string, id: string, vaultId?: string): Promise<{ entry: DocumentEntry; vault?: DocumentFolder } | null>;
-  createDocument(ownerId: string, folderId: string, title: string): Promise<DocumentEntry | null>;
-  save(ownerId: string, id: string, revision: number, requestId: string, content: DocumentContent): Promise<SaveDocumentResult>;
-  restoreVersion(ownerId: string, id: string, revision: number, source: number): Promise<SaveDocumentResult>;
-  move(ownerId: string, kind: "folders" | "entries", id: string, placement: DocumentPlacement): Promise<DocumentPosition[] | null>;
-  recordVersion(ownerId: string, id: string, revision: number, message: string): Promise<"saved" | "missing" | "conflict" | "unchanged">;
   listVersions(ownerId: string, id: string, before?: number): Promise<Array<Omit<DocumentVersionSummary, "createdAt"> & { createdAt: Date }>>;
   getVersion(ownerId: string, id: string, revision: number): Promise<DocumentContent | undefined>;
+  transaction<T>(ownerId: string, work: (transaction: DocumentTransaction) => Promise<T>): Promise<T>;
+}
+
+export type DocumentKind = "folders" | "entries";
+
+export function calculateDocumentMove(
+  folders: DocumentFolder[],
+  entries: DocumentPosition[],
+  kind: DocumentKind,
+  id: string,
+  { parentId, beforeId }: DocumentPlacement,
+) {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  if (parentId && !byId.has(parentId)) return null;
+  const source = entries.find((entry) => entry.id === id);
+  if (!source) return null;
+  if (kind === "entries" && parentId === null && source.parentId !== null) return null;
+  if (kind === "folders") {
+    if ((source.parentId === null) !== (parentId === null)) return null;
+    const visited = new Set<string>();
+    for (let ancestor = parentId; ancestor; ancestor = byId.get(ancestor)?.parentId ?? null) {
+      if (ancestor === id || visited.has(ancestor)) return null;
+      visited.add(ancestor);
+    }
+  }
+
+  const siblings = entries.filter((entry) => entry.parentId === parentId && entry.id !== id);
+  const index = beforeId ? siblings.findIndex((entry) => entry.id === beforeId) : siblings.length;
+  if (index < 0) return null;
+  siblings.splice(index, 0, source);
+
+  const positions = siblings.map((entry, rank) => ({ id: entry.id, parentId, position: rank - siblings.length }));
+  const changed = positions.filter((entry, rank) =>
+    siblings[rank].parentId !== entry.parentId || siblings[rank].position !== entry.position,
+  );
+  return { positions, changed };
+}
+
+export interface DocumentTransaction {
+  lockPlacement(): Promise<void>;
+  findFolder(id: string): Promise<DocumentFolder | undefined>;
+  insertDocument(folderId: string, title: string): Promise<DocumentEntry>;
+  lockFolder(id: string): Promise<DocumentFolder | undefined>;
+  hasChildFolder(id: string): Promise<boolean>;
+  lockFolderDocuments(id: string): Promise<{ deletedAt: Date | null }[]>;
+  relocateDeletedDocuments(id: string, folderId: string | null): Promise<void>;
+  removeFolder(id: string): Promise<void>;
+  lockDeletedDocument(id: string): Promise<{ folderId: string | null } | undefined>;
+  findRootFolderByName(name: string): Promise<DocumentFolder | undefined>;
+  createRootFolder(name: string): Promise<DocumentFolder>;
+  lockRootFolder(id: string): Promise<boolean>;
+  markRestored(id: string, vaultId?: string): Promise<DocumentEntry>;
+  listFolders(): Promise<DocumentFolder[]>;
+  listDocumentPositions(): Promise<DocumentPosition[]>;
+  setPosition(kind: DocumentKind, position: DocumentPosition): Promise<boolean>;
+  lockDocument(id: string): Promise<DocumentEntry | undefined>;
+  findSaveRequest(id: string, requestId: string): Promise<{ fingerprint: string; revision: number; expired: boolean } | undefined>;
+  deleteExpiredSaveRequest(id: string, requestId: string): Promise<void>;
+  recordSaveRequest(id: string, requestId: string, fingerprint: string, revision: number): Promise<void>;
+  updateContent(id: string, revision: number, content: DocumentContent): Promise<DocumentEntry>;
+  findVersion(documentId: string, revision: number): Promise<DocumentContent | undefined>;
+  insertVersion(version: DocumentContent & {
+    documentId: string;
+    revision: number;
+    message?: string;
+    restoredFromRevision?: number;
+  }): Promise<boolean>;
 }
