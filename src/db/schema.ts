@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
 export const users = pgTable("users", {
@@ -104,6 +104,7 @@ export const documents = pgTable("documents", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, (table) => [
   index("documents_folder_idx").on(table.ownerId, table.folderId),
+  index("documents_owner_deleted_at_idx").on(table.ownerId, table.deletedAt),
   foreignKey({
     name: "documents_folder_fk",
     columns: [table.ownerId, table.folderId],
@@ -128,7 +129,7 @@ export const documentSaveRequests = pgTable("document_save_requests", {
   ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
   requestId: uuid("request_id").notNull(),
   fingerprint: text().notNull(),
-  result: jsonb().notNull(),
+  revision: integer().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull().default(sql`statement_timestamp() + interval '48 hours'`),
 }, (table) => [
   uniqueIndex("document_save_requests_key_idx").on(table.documentId, table.ownerId, table.requestId),
