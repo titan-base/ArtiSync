@@ -8,6 +8,7 @@ import { markdownFrontMatter, resolveEmbed, type EmbeddedDocument } from "../mar
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
 import { previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/obsidian-markdown";
 import type { Root, RootContent } from "hast";
+import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
 
 export type PreviewChanges = { kind: "added" | "removed"; lines: ReadonlySet<number>; properties: boolean };
 
@@ -96,8 +97,9 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
               </figure> : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {target}</p>;
             },
             a: ({ href, children }) => {
-              if (href?.startsWith(previewWikiEmbedPrefix)) return <span>{children}</span>;
-              if (!href?.startsWith(wikiPrefix)) return <a href={href}>{children}</a>;
+              if (!href || href.startsWith(previewWikiEmbedPrefix)) return <span>{children}</span>;
+              if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+              if (!href.startsWith(wikiPrefix)) return <a href={href}>{children}</a>;
               return onOpenWiki
                 ? <button type="button" className="text-violet-700 underline"
                     onClick={() => onOpenWiki(decodeURIComponent(href.slice(wikiPrefix.length)))}>{children}</button>
@@ -134,14 +136,7 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
               return <pre {...props}>{children}</pre>;
             },
           }}
-          urlTransform={(url) => {
-            if (/^artisync-(?:wiki|embed):(?:[A-Za-z0-9_.!~*'()-]|%[0-9a-f]{2})+$/i.test(url)) {
-              try { decodeURIComponent(url.slice(url.indexOf(":") + 1)); return url; } catch { return ""; }
-            }
-            if (/^https?:\/\//i.test(url)) return url;
-            if (!/^[\s/\\]*[/\\][/\\]|[\s\\]|^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
-            return "";
-          }}
+          urlTransform={sanitizeMarkdownUrl}
         >{withPreviewWikiLinks(markdown, Boolean(embedContext))}</Markdown>
       ) : <p className="text-sm text-slate-500">本文がありません。</p>}
     </div>

@@ -2,23 +2,31 @@ export const documentChangesChannel = "artisync:document-changes";
 export const documentSessionExpired = "artisync:document-session-expired";
 
 export class DocumentRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
 export async function requestDocuments(path: string, options?: RequestInit) {
+  const headers = new Headers(options?.headers);
+  if (options?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const response = await fetch(`/api/documents${path}`, {
     ...options,
-    headers: { "Content-Type": "application/json" },
+    headers,
     cache: "no-store",
   });
 
   if (!response.ok && response.status !== 409) {
-    if (response.status === 401) window.dispatchEvent(new Event(documentSessionExpired));
-    const message = response.status === 401
-      ? "セッションが切れました。ログインし直してください。"
-      : "操作を完了できませんでした。もう一度お試しください。";
+    if (response.status === 401) {
+      window.dispatchEvent(new Event(documentSessionExpired));
+      throw new DocumentRequestError(401, "セッションが切れました。ログインし直してください。");
+    }
+    const payload = await response.json().catch(() => undefined);
+    const message = typeof payload?.error === "string"
+      ? payload.error : "操作を完了できませんでした。もう一度お試しください。";
     throw new DocumentRequestError(response.status, message);
   }
 
