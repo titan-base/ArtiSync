@@ -4,12 +4,14 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { markdownFrontMatter } from "../obsidian-markdown";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
 import { openTableInsertMenu, selectTableBand, tableAddButton, tableBandControls, type TableBand } from "./markdown-table-controls";
 
 const editorFocus = StateEffect.define<boolean>();
-const activeCells = new WeakMap<HTMLElement, { from: number; to: number; value: string; row: number; column: number }>();
+const activeCells = new WeakMap<HTMLElement, { from: number; to: number; value: string; row: number; column: number; finish: () => void }>();
+const destroyedTables = new WeakSet<HTMLElement>();
 const latestTables = new WeakMap<HTMLElement, TablePreview>();
 const cellRoots = new WeakMap<HTMLElement, Root>();
 const CellPreview = memo(MarkdownTableCellPreview);
@@ -29,7 +31,7 @@ function openCell(view: EditorView, start: number, row: number, column: number) 
 }
 
 function currentTable(view: EditorView, wrapper: HTMLElement) {
-  if (!view.contentDOM.contains(wrapper)) return;
+  if (destroyedTables.has(wrapper) || !wrapper.isConnected || !view.contentDOM.contains(wrapper)) return;
   const from = view.posAtDOM(wrapper);
   const latest = latestTables.get(wrapper);
   if (latest?.table.from === from && view.state.sliceDoc(from, latest.table.to) === latest.source) return latest.table;
@@ -80,12 +82,14 @@ class TablePreview extends WidgetType {
       createPortal(createElement(CellPreview, { text: current.rows[row]?.[column]?.text ?? "" }), element, `${row}:${column}`),
     ));
     const applyBandChange = (row: number, column: number, action: TableAction, band: TableBand, dropIndex?: number) => {
+      activeCells.get(wrapper)?.finish();
       const current = currentTable(view, wrapper);
       if (!current) return;
       const scrollLeft = wrapper.scrollLeft;
       const transaction = editMarkdownTableAt(current, row, column, action, dropIndex);
       if (!transaction) return;
-      view.dispatch(transaction, { scrollIntoView: false });
+      if (view.hasFocus) view.contentDOM.blur();
+      view.dispatch({ ...transaction, effects: editorFocus.of(false), scrollIntoView: false });
       const updated = tableElementAt(view, current.from);
       if (!updated) return;
       updated.scrollLeft = scrollLeft;
@@ -124,7 +128,13 @@ class TablePreview extends WidgetType {
         slots.push({ row: rowIndex, column, element: content });
         button.append(content);
         button.setAttribute("aria-label", `${rowIndex + 1}行 ${column + 1}列を編集${cell?.text ? `、${cell.text}` : ""}`);
+        button.onmousedown = (event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+        };
         button.onclick = (event) => {
+          activeCells.get(wrapper)?.finish();
           selectTableBand(wrapper);
           const current = currentTable(view, wrapper);
           if (!current) return;
@@ -138,7 +148,7 @@ class TablePreview extends WidgetType {
             this.editCell(view, wrapper, button, renderCells, target, rowIndex, column, offset);
             return;
           }
-          this.changeStructure(view, current, rowIndex, 0, "pad-row", { row: rowIndex, column });
+          this.changeStructure(view, wrapper, rowIndex, 0, "pad-row", { row: rowIndex, column });
         };
         element.append(button);
         controls.append(element, rowIndex, column);
@@ -167,17 +177,25 @@ class TablePreview extends WidgetType {
   }
 
   destroy(wrapper: HTMLElement) {
+    destroyedTables.add(wrapper);
+    activeCells.delete(wrapper);
     const root = cellRoots.get(wrapper);
     cellRoots.delete(wrapper);
     if (root) queueMicrotask(() => root.unmount());
   }
 
-  private changeStructure(view: EditorView, table: MarkdownTable, row: number, column: number, action: TableAction,
-    focus?: { row: number; column: number }) {
+  private changeStructure(view: EditorView, wrapper: HTMLElement, row: number, column: number, action: TableAction,
+    focus: { row: number; column: number }) {
+    activeCells.get(wrapper)?.finish();
+    const table = currentTable(view, wrapper);
+    if (!table) return;
     const transaction = editMarkdownTableAt(table, row, column, action);
     if (!transaction) return;
-    view.dispatch(transaction);
-    if (focus) requestAnimationFrame(() => openCell(view, table.from, focus.row, focus.column));
+    if (view.hasFocus) view.contentDOM.blur();
+    view.dispatch({ ...transaction, effects: editorFocus.of(false) });
+    requestAnimationFrame(() => {
+      if (view.dom.isConnected) openCell(view, table.from, focus.row, focus.column);
+    });
   }
 
   private editCell(view: EditorView, wrapper: HTMLElement, button: HTMLButtonElement, renderCells: (table: MarkdownTable) => void,
@@ -189,19 +207,21 @@ class TablePreview extends WidgetType {
     input.value = initialValue;
     input.setAttribute("aria-label", `${row + 1}行 ${column + 1}列の内容`);
     const tableStart = view.posAtDOM(wrapper);
-    const active = { from: cell.from - tableStart, to: cell.to - tableStart, value: cell.text, row, column };
+    const active = { from: cell.from - tableStart, to: cell.to - tableStart, value: cell.text, row, column, finish };
     activeCells.set(wrapper, active);
     button.replaceWith(input);
     input.focus();
     const offset = caret === cell.text.length ? initialValue.length : editableText(cell.text.slice(0, caret)).length;
     input.setSelectionRange(offset, offset);
-    view.dispatch({ selection: { anchor: cell.from } });
+    if (!view.hasFocus) {
+      view.dispatch({ selection: { anchor: cell.from }, effects: editorFocus.of(false) });
+    }
 
     function commit() {
       const insert = input.value === initialValue ? cell.text
         : input.value.replace(/\r?\n/g, "<br>").replace(/\\.|\|/g, (mark) => mark === "|" ? "\\|" : mark);
       if (insert === active.value) return;
-      if (!view.contentDOM.contains(wrapper)) return;
+      if (destroyedTables.has(wrapper) || !wrapper.isConnected || !view.contentDOM.contains(wrapper)) return;
       const start = view.posAtDOM(wrapper);
       const from = start + active.from;
       const to = start + active.to;
@@ -217,9 +237,10 @@ class TablePreview extends WidgetType {
       if (!(event as InputEvent).isComposing) commit();
     };
     input.addEventListener("compositionend", commit);
-    input.onblur = () => {
-      if (!wrapper.isConnected) return;
+    function finish() {
+      if (activeCells.get(wrapper) !== active || !input.isConnected) return;
       commit();
+      if (destroyedTables.has(wrapper)) return;
       activeCells.delete(wrapper);
       const latest = currentTable(view, wrapper);
       if (!latest) return;
@@ -227,12 +248,15 @@ class TablePreview extends WidgetType {
       renderCells(latest);
       button.setAttribute("aria-label", `${row + 1}行 ${column + 1}列を編集${text ? `、${text}` : ""}`);
       input.replaceWith(button);
+    }
+    input.onblur = () => {
+      if (!destroyedTables.has(wrapper)) queueMicrotask(finish);
     };
     input.onkeydown = (event) => {
       if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        input.blur();
+        finish();
         button.focus();
         return;
       }
@@ -244,13 +268,13 @@ class TablePreview extends WidgetType {
         : (row + 1) * width + column;
       if (next < 0) return;
       event.preventDefault();
-      input.blur();
+      finish();
       const nextRow = Math.floor(next / width);
       const nextColumn = next % width;
       if (nextRow < current.rows.length) {
         openCell(view, current.from, nextRow, nextColumn);
       } else {
-        this.changeStructure(view, current, row, column, "add-row", { row: nextRow, column: nextColumn });
+        this.changeStructure(view, wrapper, row, column, "add-row", { row: nextRow, column: nextColumn });
       }
     };
   }
@@ -258,8 +282,9 @@ class TablePreview extends WidgetType {
 
 function previews(state: EditorState, focused: boolean) {
   const ranges = [];
+  const frontMatterEnd = markdownFrontMatter(state.doc.toString())?.[0].length ?? 0;
   for (let node = syntaxTree(state).topNode.firstChild; node; node = node.nextSibling) {
-    if (node.name !== "Table") continue;
+    if (node.name !== "Table" || node.from < frontMatterEnd) continue;
     if (focused && state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from)) continue;
     const table = readMarkdownTable(state, node);
     if (!table?.alignment.length) continue;

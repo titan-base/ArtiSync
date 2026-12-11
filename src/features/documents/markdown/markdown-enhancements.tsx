@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MarkdownPreview } from "../components/markdown-preview";
 import { MarkdownProperties } from "../components/markdown-properties";
 import { MathPreview, MermaidPreview } from "../components/markdown-renderers";
-import { markdownFrontMatter } from "./markdown-embedded-content";
+import { embeddedWikiTarget, markdownFrontMatter } from "./markdown-embedded-content";
 import { splitWikiLabel } from "./obsidian-markdown";
 
 export type EmbedContent = { title: string; body: string };
@@ -38,7 +38,14 @@ class PreviewWidget extends WidgetType {
       a.embed?.title === b.embed?.title && a.embed?.body === b.embed?.body;
   }
 
-  updateDOM(element: HTMLElement, _view: EditorView, previous: this) {
+  updateDOM(element: HTMLElement, view: EditorView, previous: this) {
+    if (this.item.kind === "properties" && previous.item.kind === "properties") {
+      const root = roots.get(element);
+      if (!root) return false;
+      latestItems.set(element, this.item);
+      this.render(element, view, root);
+      return true;
+    }
     if (!this.eq(previous)) return false;
     latestItems.set(element, this.item);
     return true;
@@ -46,12 +53,19 @@ class PreviewWidget extends WidgetType {
 
   toDOM(view: EditorView) {
     const item = this.item;
-    const onOpenWiki = (target: string) => this.openWiki(target, view);
     const element = view.dom.ownerDocument.createElement(item.block ? "div" : "span");
     if (item.block) element.className = "mx-2 rounded-md border border-slate-200 bg-white p-3";
     const root = createRoot(element);
     roots.set(element, root);
     latestItems.set(element, item);
+    this.render(element, view, root);
+    return element;
+  }
+
+  private render(element: HTMLElement, view: EditorView, root: Root) {
+    const item = this.item;
+    const onOpenWiki = (target: string) => this.openWiki(target, view);
+    const embedded = item.embed;
 
     function currentRange() {
       if (!view.contentDOM.contains(element)) return;
@@ -70,7 +84,7 @@ class PreviewWidget extends WidgetType {
 
     if (item.kind === "math" && !item.block) {
       root.render(<button type="button" title="数式を編集" onClick={reveal}><MathPreview source={item.source} /></button>);
-      return element;
+      return;
     }
 
     function updateProperties(source: string) {
@@ -100,15 +114,14 @@ class PreviewWidget extends WidgetType {
             {item.source.trim() && <MarkdownPreview body={item.source} onOpenWiki={onOpenWiki} />}
           </details>
         ))}
-        {item.kind === "embed" && (item.embed ? (
+        {item.kind === "embed" && (embedded ? (
           <figure className="border-l-2 border-violet-200 pl-2">
-            <figcaption className="px-4 text-xs font-medium text-violet-700">{item.embed.title}</figcaption>
-            <MarkdownPreview body={item.embed.body} onOpenWiki={onOpenWiki} />
+            <figcaption className="px-4 text-xs font-medium text-violet-700">{embedded.title}</figcaption>
+            <MarkdownPreview body={embedded.body} onOpenWiki={(target) => onOpenWiki(embeddedWikiTarget(embedded.title, target))} />
           </figure>
         ) : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {item.source}</p>)}
       </>,
     );
-    return element;
   }
 
   destroy(element: HTMLElement) {
@@ -163,9 +176,10 @@ function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
       }
     },
   });
-  for (const match of body.matchAll(/^ {0,3}\$\$[ \t]*(?:\n([\s\S]*?)^ {0,3}\$\$|(.+?)\$\$)[ \t]*(?=\n|$)/gm)) {
-    if (!code.some((range) => range.from <= match.index && range.to > match.index)) {
-      add("math", match.index, match.index + match[0].length, (match[1] ?? match[2]).trim(), true);
+  for (const match of body.matchAll(/^ {0,3}\$\$[ \t]*(?:\n([\s\S]*?)^ {0,3}\$\$|([^$\n]+)\$\$)[ \t]*(?=\n|$)/gm)) {
+    const end = match.index + match[0].length;
+    if (!code.some((range) => range.from < end && range.to > match.index)) {
+      add("math", match.index, end, (match[1] ?? match[2]).trim(), true);
     }
   }
 
