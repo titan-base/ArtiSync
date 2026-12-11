@@ -38,9 +38,13 @@ const hooks = registerHooks({
 const { MarkdownPreview, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
 const { moveToSkippedLine, typewriterScrolling, typewriterScrollRatio, typewriterScrollTop } = await import("../src/features/documents/components/markdown-live-editor.tsx");
 const { DocumentBacklinks } = await import("../src/features/documents/components/document-backlinks.tsx");
+const { markdownEnhancements } = await import("../src/features/documents/markdown/markdown-enhancements.tsx");
+const { markdownTablePreview } = await import("../src/features/documents/markdown/table/markdown-table-preview.ts");
 const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
 const { obsidianMarkdown } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
-const { resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
+const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
+const { mergeDocumentList } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
+const { needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { restoreDocumentDraft } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
@@ -54,6 +58,48 @@ test("preview preserves indented code directly after LF or CRLF front matter", (
   }
 });
 
+test("anchor lookup skips YAML and keeps offsets into the original Markdown", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const body = ["---", "title: Hidden", "---", "", "# Visible", "", "Text ^block", "", "# Next"].join(newline);
+    assert.equal(findMarkdownAnchor(body, "title: Hidden"), undefined);
+    assert.deepEqual(findMarkdownAnchor(body, "Visible"), { from: body.indexOf("# Visible"), to: body.indexOf("# Next") });
+    const block = findMarkdownAnchor(body, "^block");
+    assert.equal(body.slice(block.from, block.to), "Text ");
+  }
+});
+
+test("live preview omits math blocks overlapping fenced code or containing multiple delimiters on one line", () => {
+  const extensions = markdownEnhancements(() => undefined, () => false);
+  const getMath = (doc) => EditorState.create({
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
+  }).field(extensions[0]).items.filter((item) => item.kind === "math" && item.block).map((item) => item.source);
+
+  assert.deepEqual(getMath("$$\na\n" + "\x60\x60\x60text\nexample\n\x60\x60\x60" + "\nb\n$$"), []);
+  assert.deepEqual(getMath("$$a$$ + $$b$$"), []);
+  assert.deepEqual(getMath("$$a$$\n\n$$\nb\n$$"), ["a", "b"]);
+});
+
+test("live table previews skip tables inside the YAML front matter", () => {
+  const doc = "---\n\n| Hidden |\n| --- |\n\n---\n\n| Visible |\n| --- |";
+  const state = EditorState.create({
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), markdownTablePreview],
+  });
+  const tables = state.field(markdownTablePreview[0]).decorations.iter();
+  assert.equal(tables.from, doc.indexOf("| Visible |"));
+  tables.next();
+  assert.equal(tables.value, null);
+});
+
+test("list updates retain the loaded body and its revision across multiple refreshes", () => {
+  const first = { id: "id", title: "Old", folderId: null, position: 0, revision: 1 };
+  const second = { ...first, title: "New", revision: 2 };
+  const [stale] = mergeDocumentList([{ ...first, body: "" }], [second]);
+  assert.deepEqual(stale, { ...second, body: "", bodyRevision: 1 });
+  assert.equal(needsDocumentBody(stale), true);
+  assert.equal(needsDocumentBody({ ...stale, bodyRevision: 2 }), false);
+  assert.deepEqual(mergeDocumentList([stale], [{ ...second, revision: 3 }]), [{ ...stale, revision: 3 }]);
+});
+
 test("callout previews remove the marker and omit an empty body", () => {
   const render = (body) => renderToStaticMarkup(createElement(MarkdownPreview, { body, onOpenWiki: () => true }));
   const empty = render("> [!note]- Custom title");
@@ -62,6 +108,8 @@ test("callout previews remove the marker and omit an empty body", () => {
   assert.match(filled, /<aside[^>]*>.*<strong[^>]*>NOTE<\/strong>/s);
   assert.match(filled, /<button type="button"[^>]*>agenda<\/button>/);
   assert.doesNotMatch(filled, /\[!note\]/i);
+  const hardBreak = render("> [!note] タイトル  \n> 本文  \n> 続き");
+  assert.match(hardBreak, /タイトル<\/strong>\s*<p>本文<br\/>\s*続き<\/p>/);
 });
 
 test("read-only previews render document links as text and retain external links", () => {
@@ -78,17 +126,34 @@ test("embedded previews retain Wiki navigation and select exact titles", () => {
   assert.deepEqual(resolveEmbed("会議", current, [exact]), { title: exact.title, body: exact.body });
   assert.deepEqual(resolveEmbed("会議", current, [exact, plain]), { title: plain.title, body: plain.body });
   assert.equal(resolveEmbed("会議.md", current, [{ ...exact, body: undefined }, plain]), undefined);
-  const preview = renderToStaticMarkup(createElement(MarkdownPreview, {
-    body: current.body, embedContext: { ...current, documents: [exact, plain] }, onOpenWiki: () => true,
-  }));
+  const targets = [];
+  const props = {
+    body: current.body, embedContext: { ...current, documents: [exact, plain] },
+    onOpenWiki: (target) => { targets.push(target); return true; },
+  };
+  const preview = renderToStaticMarkup(createElement(MarkdownPreview, props));
   assert.match(preview, /<figcaption[^>]*>会議\.md<\/figcaption>/);
   assert.match(preview, /<button[^>]*>Jump<\/button> and <button[^>]*>議事録<\/button>/);
+
+  const outerMarkdown = MarkdownPreview(props).props.children[1];
+  const figure = outerMarkdown.props.components.p({
+    node: { children: [{
+      type: "element", tagName: "a", properties: { href: "artisync-embed:" + encodeURIComponent(exact.title) },
+    }] },
+  });
+  const innerPreview = figure.props.children[1];
+  const innerMarkdown = innerPreview.type(innerPreview.props).props.children[1];
+  const link = innerMarkdown.props.components.a({
+    href: "artisync-wiki:" + encodeURIComponent("#見出し"), children: "Jump",
+  });
+  link.props.onClick();
+  assert.deepEqual(targets, ["会議.md#見出し"]);
 });
 
 test("backlinks use exact and fallback matching across the same title set", () => {
   const exact = { id: "exact", title: "会議.md" };
   const plain = { id: "plain", title: "会議" };
-  const exactLink = { id: "one", title: "Exact reference", body: "[[会議.md]]" };
+  const exactLink = { id: "one", title: "Exact reference", body: "[会議](会議.md)" };
   const plainLink = { id: "two", title: "Plain reference", body: "[[会議]]" };
   const render = (entries) => renderToStaticMarkup(createElement(DocumentBacklinks, { current: exact, entries }));
   assert.match(render([exact, exactLink, plainLink]), /Exact reference.*Plain reference/s);

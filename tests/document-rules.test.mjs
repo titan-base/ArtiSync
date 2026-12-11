@@ -7,7 +7,7 @@ import { calculateDocumentMove } from "../src/server/domain/documents/documents.
 import { markdownTextChange, rebaseMarkdownTextChange } from "../src/features/documents/markdown/markdown-text-change.ts";
 import { updateMarkdownProperty } from "../src/features/documents/markdown/markdown-property.ts";
 import { sanitizeMarkdownUrl } from "../src/features/documents/markdown/markdown-url.ts";
-import { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, wikiEmbedTitles, wikiLinkTargets } from "../src/features/documents/markdown/obsidian-markdown.ts";
+import { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } from "../src/features/documents/markdown/obsidian-markdown.ts";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } from "../src/features/documents/markdown/table/markdown-table.ts";
 
 test("Markdown links allow web URLs, relative paths, anchors, and encoded wiki targets", () => {
@@ -39,6 +39,41 @@ test("wiki target extraction retains Markdown extensions and omits headings and 
   const body = "[[Note.md#Heading|Label]]\n\n![[Other.MD]]\n\n\x60[[Code.md]]\x60";
   assert.deepEqual([...wikiLinkTargets(body)], ["note.md", "other.md"]);
   assert.deepEqual([...wikiEmbedTitles(body)], ["other.md"]);
+});
+
+test("relative Markdown links contribute document backlink targets", () => {
+  const body = "[リンク](別文書.md) [section](folder/会議.md#見出し) [self](#見出し) [web](https://example.com/web.md)";
+  assert.deepEqual([...wikiLinkTargets(body)], ["別文書.md", "会議.md"]);
+});
+
+test("Wiki aliases use the first pipe and keep remaining pipes in the label", () => {
+  const source = "[[Doc|A|B]]";
+  const parser = markdown({ base: markdownLanguage, extensions: obsidianMarkdown }).language.parser;
+  const link = parser.parse(source).topNode.firstChild.getChild("WikiLink");
+  const mark = link.firstChild;
+  assert.equal(source.slice(mark.to, link.lastChild.from), "A|B");
+  assert.deepEqual(splitWikiLabel(source.slice(2, -2)), { target: "Doc", alias: "A|B" });
+  assert.deepEqual([...documentOutgoingLinks(source).wiki], [["Doc", "A|B"]]);
+});
+
+test("link extraction handles angle-bracket destinations and skips YAML front matter", () => {
+  const source = [
+    "---", "wiki: '[[Hidden]]'", "embed: '![[Hidden Embed]]'",
+    "link: '[hidden](<Hidden.md>) <https://hidden.example>'", "---", "",
+    "[Note](<My Note.md>) [Site](<https://example.com>) <https://example.org> ![[Visible Embed]]",
+  ].join("\r\n");
+  assert.deepEqual([...wikiLinkTargets(source)], ["my note.md", "visible embed"]);
+  assert.deepEqual([...wikiEmbedTitles(source)], ["visible embed"]);
+  const { wiki, external } = documentOutgoingLinks(source);
+  assert.deepEqual([...wiki.keys()], ["My Note.md", "Visible Embed"]);
+  assert.deepEqual([...external], ["https://example.com", "https://example.org"]);
+});
+
+test("unlinked mentions exclude CRLF front matter", () => {
+  const body = "---\r\ntitle: 会議\r\nalias: MetadataOnly\r\n---\r\n\r\n会議";
+  const find = unlinkedMentionFinder(body);
+  assert.equal(find("MetadataOnly"), undefined);
+  assert.deepEqual(find("会議"), { from: body.lastIndexOf("会議"), to: body.length });
 });
 
 test("editing a YAML property preserves the trailing blank lines of a keep block scalar", () => {
