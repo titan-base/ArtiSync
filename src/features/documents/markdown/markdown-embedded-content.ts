@@ -1,12 +1,14 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
-import { matchWikiDocuments } from "./obsidian-markdown";
+import { markdownFrontMatter, matchWikiDocuments } from "./obsidian-markdown";
 
 export type EmbeddedDocument = Pick<DocumentEntry, "id" | "title" | "body">;
 export type EmbedCandidate = Pick<DocumentListing, "id" | "title" | "body">;
 
-export function markdownFrontMatter(body: string) {
-  return /^---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?=\r?\n|$)/.exec(body);
+export { markdownFrontMatter } from "./obsidian-markdown";
+
+export function embeddedWikiTarget(title: string, target: string) {
+  return target.startsWith("#") ? title + target : target;
 }
 
 export function headingLabel(source: string) {
@@ -14,36 +16,38 @@ export function headingLabel(source: string) {
 }
 
 export function findMarkdownAnchor(body: string, anchor: string) {
-  const blocks = markdownLanguage.parser.parse(body).topNode;
+  const offset = markdownFrontMatter(body)?.[0].length ?? 0;
+  const markdown = body.slice(offset);
+  const blocks = markdownLanguage.parser.parse(markdown).topNode;
   if (anchor.startsWith("^")) {
     if (!/^\^[\w-]+$/.test(anchor)) return;
     for (let node = blocks.firstChild; node; node = node.nextSibling) {
       if (node.name === "FencedCode" || node.name === "CodeBlock") continue;
-      const source = body.slice(node.from, node.to);
+      const source = markdown.slice(node.from, node.to);
       const lines = source.split("\n");
       const last = lines.at(-1)?.trimEnd();
       if (last === anchor) {
-        if (lines.length > 1) return { from: node.from, to: node.to - (lines.at(-1)?.length ?? 0) };
+        if (lines.length > 1) return { from: offset + node.from, to: offset + node.to - (lines.at(-1)?.length ?? 0) };
         const previous = node.prevSibling;
-        if (previous) return { from: previous.from, to: previous.to };
+        if (previous) return { from: offset + previous.from, to: offset + previous.to };
       }
-      if (last?.endsWith(" " + anchor)) return { from: node.from, to: node.from + source.trimEnd().length - anchor.length, blockId: anchor };
+      if (last?.endsWith(" " + anchor)) return { from: offset + node.from, to: offset + node.from + source.trimEnd().length - anchor.length, blockId: anchor };
     }
     return;
   }
 
   for (let node = blocks.firstChild; node; node = node.nextSibling) {
     const level = /^(?:ATX|Setext)Heading([1-6])$/.exec(node.name)?.[1];
-    if (!level || headingLabel(body.slice(node.from, node.to)) !== anchor) continue;
+    if (!level || headingLabel(markdown.slice(node.from, node.to)) !== anchor) continue;
     let end = body.length;
     for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
       const siblingLevel = /^(?:ATX|Setext)Heading([1-6])$/.exec(sibling.name)?.[1];
       if (siblingLevel && Number(siblingLevel) <= Number(level)) {
-        end = sibling.from;
+        end = offset + sibling.from;
         break;
       }
     }
-    return { from: node.from, to: end };
+    return { from: offset + node.from, to: end };
   }
 }
 

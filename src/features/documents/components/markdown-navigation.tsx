@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { markdownLanguage } from "@codemirror/lang-markdown";
+import { headingLabel, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 
 export function MarkdownNavigation({ body, mode, onJump }: {
   body: string;
@@ -14,12 +15,14 @@ export function MarkdownNavigation({ body, mode, onJump }: {
   const headings = useMemo(() => {
     if (mode !== "outline") return [];
     const items: Array<{ from: number; label: string; level: number }> = [];
-    markdownLanguage.parser.parse(body).iterate({
+    const offset = markdownFrontMatter(body)?.[0].length ?? 0;
+    const markdown = body.slice(offset);
+    markdownLanguage.parser.parse(markdown).iterate({
       enter({ name, from, to }) {
         const level = /^(?:ATX|Setext)Heading([1-6])$/.exec(name)?.[1];
         if (!level) return;
-        const label = body.slice(from, to).split("\n")[0].replace(/^#{1,6}\s+|\s+#+$/g, "").trim();
-        if (label) items.push({ from, label, level: Number(level) });
+        const label = headingLabel(markdown.slice(from, to));
+        if (label) items.push({ from: from + offset, label, level: Number(level) });
       },
     });
     return items;

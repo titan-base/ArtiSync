@@ -23,6 +23,9 @@ function getMermaid() {
   return renderer ??= import("mermaid").then(({ default: mermaid }) => {
     mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true });
     return mermaid;
+  }).catch((error: unknown) => {
+    renderer = undefined;
+    throw error;
   });
 }
 

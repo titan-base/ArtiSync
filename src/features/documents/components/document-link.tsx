@@ -5,7 +5,7 @@ import type { ComponentProps } from "react";
 
 export function DocumentLink({ href, ...props }: Omit<ComponentProps<typeof Link>, "href" | "onNavigate"> & { href: string }) {
   return (
-    <Link {...props} href={href} onNavigate={(event) => {
+    <Link {...props} href={href} prefetch={false} onNavigate={(event) => {
       event.preventDefault();
       window.history.pushState(null, "", href);
     }} />

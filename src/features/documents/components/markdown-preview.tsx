@@ -4,7 +4,7 @@ import remarkMath from "remark-math";
 import { isValidElement, type ReactNode } from "react";
 import { MathPreview, MermaidPreview } from "./markdown-renderers";
 import { MarkdownProperties } from "./markdown-properties";
-import { markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
+import { embeddedWikiTarget, markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
 import { markdownLinkToWikiTarget, previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/obsidian-markdown";
 import type { Root, RootContent } from "hast";
@@ -64,7 +64,18 @@ function renderCallouts() {
             node.properties.dataCalloutHeading = title.trim() || type.toUpperCase();
             node.properties.dataCalloutFold = fold;
             first.value = first.value.slice(match[0].length);
-            if (!first.value) paragraph.children.shift();
+            if (!first.value) {
+              paragraph.children.shift();
+              const afterHeading = paragraph.children[0];
+              if (afterHeading?.type === "element" && afterHeading.tagName === "br") {
+                paragraph.children.shift();
+                const afterBreak = paragraph.children[0];
+                if (afterBreak?.type === "text") {
+                  afterBreak.value = afterBreak.value.trimStart();
+                  if (!afterBreak.value) paragraph.children.shift();
+                }
+              }
+            }
             if (!paragraph.children.length) node.children.splice(index, 1);
           }
         }
@@ -107,7 +118,8 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
               const embedded = resolveEmbed(target, { id: embedContext.id, title: embedContext.title, body }, embedContext.documents);
               return embedded ? <figure className="border-l-2 border-violet-200 pl-2">
                 <figcaption className="px-4 text-xs font-medium text-violet-700">{embedded.title}</figcaption>
-                <MarkdownPreview body={embedded.body} onOpenWiki={onOpenWiki} />
+                <MarkdownPreview body={embedded.body} onOpenWiki={onOpenWiki &&
+                  ((target) => onOpenWiki(embeddedWikiTarget(embedded.title, target)))} />
               </figure> : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {target}</p>;
             },
             a: ({ href, children }) => {
