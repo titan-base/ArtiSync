@@ -61,12 +61,17 @@ export function createDocumentRoutes(
       return c.json({ error: "Content-Type に application/json を指定してください。" }, 415);
     }
     const length = c.req.header("content-length");
-    if (length !== undefined) {
-      if (!/^\d+$/.test(length) || Number(length) > maxBodyBytes) return c.json(oversizedBody, 413);
+    if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxBodyBytes)) {
+      return c.json(oversizedBody, 413);
+    }
+    const { body, headers: rawHeaders, signal } = c.req.raw;
+    if (body) {
+      // Pass the stream explicitly because Next.js can wrap the incoming Request.
+      const headers = new Headers(rawHeaders);
       // Force bodyLimit to count the stream even if the declared length looks safe.
-      const headers = new Headers(c.req.raw.headers);
       headers.delete("content-length");
-      c.req.raw = new Request(c.req.raw, { headers });
+      const init = { method, headers, body, signal, duplex: "half" };
+      c.req.raw = new Request(url, init);
     }
     return limitBody(c, next);
   });

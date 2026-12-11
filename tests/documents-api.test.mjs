@@ -19,6 +19,31 @@ hooks.deregister();
 const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
 const origin = "http://localhost:3000";
 const path = "/api/documents";
+
+test("document contents accept a wrapped Request with Content-Length", async () => {
+  const contents = [{ id, body: "Document body" }];
+  const app = new Hono().route(path, createDocumentRoutes({
+    loadContents: async (owner, ids) => {
+      assert.equal(owner, "owner");
+      assert.deepEqual(ids, [id]);
+      return contents;
+    },
+  }, async () => "owner"));
+  const body = JSON.stringify({ ids: [id] });
+  const request = new Request(origin + path + "/contents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+    body,
+  });
+  // Next.js can expose Request properties through a proxy without native private fields.
+  const wrappedRequest = new Proxy(request, {
+    get: (target, property) => Reflect.get(target, property, target),
+  });
+  const response = await app.fetch(wrappedRequest);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), contents);
+});
+
 function testRoutes(service = {}) {
   const app = new Hono().route(path, createDocumentRoutes(service, async () => "owner"));
   return (endpoint, options) => app.request(origin + path + endpoint, options);
