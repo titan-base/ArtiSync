@@ -24,7 +24,8 @@ export function DocumentTrash({ vaults, onRestore }: {
     }
   }
 
-  async function restore(id: string, vaultId?: string) {
+  async function restore(id: string, folderId: string | null) {
+    const vaultId = folderId ? undefined : vaults.find((vault) => vault.id === destinations[id])?.id;
     setPending(true);
     setError("");
     try {
@@ -51,14 +52,14 @@ export function DocumentTrash({ vaults, onRestore }: {
               <span className="break-all">{item.title}</span>
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {!item.folderId && (
-                  <select aria-label={`${item.title}の復元先`} value={destinations[item.id] ?? ""}
+                  <select aria-label={`${item.title}の復元先`} value={vaults.find((vault) => vault.id === destinations[item.id])?.id ?? ""}
                     onChange={(event) => setDestinations((previous) => ({ ...previous, [item.id]: event.target.value }))}
                     className="rounded-md border border-slate-300 px-2 py-1">
                     <option value="">「復元した文書」保管庫へ復元</option>
                     {vaults.map((vault) => <option key={vault.id} value={vault.id}>{vault.name}</option>)}
                   </select>
                 )}
-                <button onClick={() => restore(item.id, item.folderId ? undefined : destinations[item.id] || undefined)}
+                <button onClick={() => restore(item.id, item.folderId)}
                   disabled={pending}
                   className="shrink-0 px-2 py-1 text-violet-700 disabled:opacity-50">復元</button>
               </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
+import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
 import { documentChangesChannel, requestDocuments } from "../api/documents-api";
+import { fetchDocumentContents } from "./use-document-contents";
 
 export function mergeDocumentList(previous: DocumentListing[], entries: DocumentSummary[]): DocumentListing[] {
   const cached = new Map(previous.map((entry) => [entry.id, entry]));
@@ -8,36 +9,53 @@ export function mergeDocumentList(previous: DocumentListing[], entries: Document
     const old = cached.get(entry.id);
     if (!old) return entry;
     if (old.revision > entry.revision) return { ...old, folderId: entry.folderId, position: entry.position };
-    return { ...entry, body: old.revision === entry.revision ? old.body : undefined };
+    return old.body === undefined ? entry : { ...entry, body: old.body, bodyRevision: old.bodyRevision ?? old.revision };
   });
 }
 
-export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: DocumentSummary[]) => void) {
-  const pending = useRef<AbortController | undefined>(undefined);
-  const refresh = useCallback(async () => {
-    pending.current?.abort();
+export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: DocumentSummary[], loaded?: DocumentEntry) => void) {
+  const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
+  const refresh = useCallback(async (id?: string) => {
+    if (!id && pending.current?.documentId) return;
+    pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = controller;
+    pending.current = { controller, documentId: id };
     try {
-      const { data } = await requestDocuments("/", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
-      if (!controller.signal.aborted) apply(data.folders, data.entries);
+      const [list, [loaded]] = await Promise.all([
+        requestDocuments("/", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
+        id ? fetchDocumentContents([id], controller.signal) : [],
+      ]);
+      if (!controller.signal.aborted) {
+        apply(list.data.folders, list.data.entries, loaded);
+        return loaded;
+      }
     } catch (error) {
-      if (!controller.signal.aborted) throw error;
+      if (id || !controller.signal.aborted) throw error;
     } finally {
-      if (pending.current === controller) pending.current = undefined;
+      if (pending.current?.controller === controller) pending.current = undefined;
     }
   }, [apply]);
 
   useEffect(() => {
-    const invalidate = () => pending.current?.abort();
+    const invalidate = () => {
+      if (!pending.current || pending.current.documentId) return;
+      pending.current.controller.abort();
+      pending.current = undefined;
+    };
     const synchronize = () => { void refresh().catch(() => undefined); };
-    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(documentChangesChannel) : undefined;
-    channel?.addEventListener("message", synchronize);
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new BroadcastChannel(documentChangesChannel);
+      channel.addEventListener("message", synchronize);
+    } catch {
+      // Window focus still refreshes the list when channels are unavailable.
+    }
     window.addEventListener("focus", synchronize);
     window.addEventListener(documentChangesChannel, invalidate);
     return () => {
-      invalidate();
-      channel?.close();
+      pending.current?.controller.abort();
+      pending.current = undefined;
+      try { channel?.close(); } catch { /* The channel may be unavailable. */ }
       window.removeEventListener("focus", synchronize);
       window.removeEventListener(documentChangesChannel, invalidate);
     };

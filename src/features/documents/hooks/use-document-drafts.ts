@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import type { DocumentContent, DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
 import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
-  purgeDocumentDrafts, removeDocumentDraft, writeDocumentDraft } from "@/lib/document-draft-storage";
+  purgeDocumentDrafts, removeDocumentDraft, stopWarningAboutMemoryDrafts, writeDocumentDraft } from "@/lib/document-draft-storage";
 import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
 
 type Draft = DocumentContent & { revision: number };
@@ -71,6 +71,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
       if (signedOut.current) return;
       signedOut.current = true;
       setSessionExpired(true);
+      stopWarningAboutMemoryDrafts();
       window.location.replace("/login");
     };
     const localSignOut = (event: Event) => leave(event instanceof CustomEvent && event.detail === "discard");
@@ -103,7 +104,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
       try {
         for (const key of allowed.size ? documentDraftKeys(ownerId, true) : []) {
           const id = key.slice(storagePrefix.length).split("/")[0];
-          if (!allowed.has(id)) continue;
+          if (!allowed.has(id) || key.split("/").at(-1) === writer.current) continue;
           const value = readDocumentDraft(key);
           if (!value) continue;
           try {
@@ -190,7 +191,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     return () => window.removeEventListener("beforeunload", warn);
   }, [hasDrafts]);
 
-  function recover(id: string, record: RecoveryRecord) {
+  function recover(id: string, record: RecoveryRecord, expectedRevision: number) {
     if (deletingId === id || drafts[id] || inFlight.current.has(id)) return;
     try {
       if (readDocumentDraft(record.key) !== record.value) {
@@ -198,8 +199,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
         return;
       }
       acceptedRecords.current.set(id, record);
-      const saved = entriesRef.current.find((item) => item.id === id);
-      const { draft, attempt } = restoreDocumentDraft(record, saved?.revision);
+      const { draft, attempt } = restoreDocumentDraft(record, expectedRevision);
       if (attempt) attempts.current.set(id, attempt);
       setDrafts((previous) => ({ ...previous, [id]: draft }));
       setErrors((previous) => ({ ...previous, [id]: "" }));
@@ -210,7 +210,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
 
   function change(entry: DocumentEntry, content: DocumentContent) {
     if (deletingId === entry.id || signedOut.current) return;
-    const mustResolveSave = inFlight.current.has(entry.id) || attempts.current.has(entry.id);
+    const mustResolveSave = inFlight.current.has(entry.id) || attempts.current.has(entry.id) || Boolean(conflicts[entry.id]);
     setDrafts((previous) => {
       const next = { ...previous };
       if (!mustResolveSave && entry.title === content.title && entry.body === content.body) {
@@ -290,7 +290,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
       });
     } catch (failure) {
       const rejected = failure instanceof DocumentRequestError &&
-        ((failure.status >= 400 && failure.status < 500) || failure.status === 500);
+        failure.status >= 400 && failure.status < 500;
       if (rejected) attempts.current.delete(id);
       const baseline = entriesRef.current.find((entry) => entry.id === id);
       const message = failure instanceof Error ? failure.message : "保存に失敗しました。";

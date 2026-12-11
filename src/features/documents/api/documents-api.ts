@@ -33,10 +33,15 @@ export async function requestDocuments(path: string, options?: RequestInit) {
   const data = await response.json();
   if (response.ok && options?.method && options.method !== "GET" && path !== "/contents") {
     window.dispatchEvent(new Event(documentChangesChannel));
-    if (typeof BroadcastChannel !== "undefined") {
+    try {
       const channel = new BroadcastChannel(documentChangesChannel);
-      channel.postMessage(null);
-      channel.close();
+      try {
+        channel.postMessage(null);
+      } finally {
+        channel.close();
+      }
+    } catch {
+      // Cross-tab notifications are optional when the browser restricts channels.
     }
   }
   return { status: response.status, data };

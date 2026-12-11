@@ -2,6 +2,10 @@ import { useEffect, useEffectEvent, useState } from "react";
 import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
 import { requestDocuments } from "../api/documents-api";
 
+export function needsDocumentBody(item: DocumentListing) {
+  return item.body === undefined || (item.bodyRevision ?? item.revision) !== item.revision;
+}
+
 export async function fetchDocumentContents(ids: string[], signal?: AbortSignal): Promise<DocumentEntry[]> {
   const timeout = AbortSignal.timeout(20_000);
   const { data } = await requestDocuments("/contents", {
@@ -18,7 +22,7 @@ export function useDocumentContents(key: string, entries: DocumentListing[], app
   const revisionKey = entries.filter((entry) => ids.has(entry.id)).map(({ id, revision }) => `${id}:${revision}`).sort().join(",");
   const applyBatch = useEffectEvent(apply);
   const missing = useEffectEvent((ids: string[]) => {
-    const loaded = new Set(entries.filter((item) => item.body !== undefined).map((item) => item.id));
+    const loaded = new Set(entries.filter((item) => !needsDocumentBody(item)).map((item) => item.id));
     return ids.filter((id) => !loaded.has(id));
   });
 

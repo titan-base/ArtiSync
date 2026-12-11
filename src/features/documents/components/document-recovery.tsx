@@ -1,11 +1,11 @@
 import { useState } from "react";
-import type { DocumentContent } from "@/server/domain/documents/documents";
+import type { DocumentEntry } from "@/server/domain/documents/documents";
 import type { RecoveryRecord } from "../hooks/use-document-drafts";
 
 export function DocumentRecovery({ saved, records, onRecover, onDiscard }: {
-  saved: DocumentContent;
+  saved: DocumentEntry;
   records: readonly RecoveryRecord[];
-  onRecover: (record: RecoveryRecord) => void;
+  onRecover: (record: RecoveryRecord, expectedRevision: number) => void;
   onDiscard: (record: RecoveryRecord) => void;
 }) {
   const [selected, setSelected] = useState("");
@@ -31,7 +31,7 @@ export function DocumentRecovery({ saved, records, onRecover, onDiscard }: {
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded border px-2 py-1" onClick={() => onRecover(record)}>この下書きを復元して保存</button>
+          <button type="button" className="rounded border px-2 py-1" onClick={() => onRecover(record, saved.revision)}>この下書きを復元して保存</button>
           <button type="button" className="rounded border px-2 py-1 text-rose-700" onClick={() => {
             if (window.confirm("この復旧用の下書きを破棄しますか？")) onDiscard(record);
           }}>この下書きを破棄</button>

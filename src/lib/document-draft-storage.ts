@@ -4,6 +4,10 @@ function warnAboutMemoryDrafts(event: BeforeUnloadEvent) {
   if (memoryDrafts.size) event.preventDefault();
 }
 
+export function stopWarningAboutMemoryDrafts() {
+  window.removeEventListener("beforeunload", warnAboutMemoryDrafts);
+}
+
 export function readDocumentDraft(key: string) {
   return memoryDrafts.get(key) ?? localStorage.getItem(key);
 }
