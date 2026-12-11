@@ -8,5 +8,5 @@ export function updateMarkdownProperty(source: string, key: string, value: Prope
   if (value === undefined) yaml.delete(key);
   else yaml.set(key, value);
   if (isMap(yaml.contents) && yaml.contents.items.length === 0) return "";
-  return yaml.toString().trimEnd();
+  return yaml.toString().replace(/\r?\n$/, "");
 }

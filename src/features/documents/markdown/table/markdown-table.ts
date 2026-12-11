@@ -11,6 +11,12 @@ export type TableAction = "next" | "previous" | "pad-row" | "add-row" | "delete-
 
 const tableCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
 
+export function markdownTableCellChange(state: EditorState, from: number, to: number, value: string) {
+  const before = from > 0 && state.sliceDoc(from - 1, from) === "|" ? " " : "";
+  const after = state.sliceDoc(to, to + 1) === "|" ? " " : "";
+  return { from, to, insert: before + value + after, contentFrom: from + before.length };
+}
+
 export function readMarkdownTable(state: EditorState, table: TableNode) {
   if (table.name !== "Table" || table.parent?.name !== "Document") return;
 

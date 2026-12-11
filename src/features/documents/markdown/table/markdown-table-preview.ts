@@ -5,7 +5,7 @@ import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
-import { editMarkdownTableAt, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
+import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
 import { openTableInsertMenu, selectTableBand, tableAddButton, tableBandControls, type TableBand } from "./markdown-table-controls";
 
 const editorFocus = StateEffect.define<boolean>();
@@ -206,9 +206,11 @@ class TablePreview extends WidgetType {
       const from = start + active.from;
       const to = start + active.to;
       if (view.state.sliceDoc(from, to) !== active.value) return;
+      const change = markdownTableCellChange(view.state, from, to, insert);
       active.value = insert;
+      active.from = change.contentFrom - start;
       active.to = active.from + insert.length;
-      view.dispatch({ changes: { from, to, insert }, userEvent: "input.table" });
+      view.dispatch({ changes: change, userEvent: "input.table" });
     }
 
     input.oninput = (event) => {
