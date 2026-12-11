@@ -7,8 +7,8 @@ import { calculateDocumentMove } from "../src/server/domain/documents/documents.
 import { markdownTextChange, rebaseMarkdownTextChange } from "../src/features/documents/markdown/markdown-text-change.ts";
 import { updateMarkdownProperty } from "../src/features/documents/markdown/markdown-property.ts";
 import { sanitizeMarkdownUrl } from "../src/features/documents/markdown/markdown-url.ts";
-import { obsidianMarkdown, wikiEmbedTitles, wikiLinkTargets } from "../src/features/documents/markdown/obsidian-markdown.ts";
-import { editMarkdownTableAt, readMarkdownTable } from "../src/features/documents/markdown/table/markdown-table.ts";
+import { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, wikiEmbedTitles, wikiLinkTargets } from "../src/features/documents/markdown/obsidian-markdown.ts";
+import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } from "../src/features/documents/markdown/table/markdown-table.ts";
 
 test("Markdown links allow web URLs, relative paths, anchors, and encoded wiki targets", () => {
   for (const url of ["https://example.com/", "HTTP://example.com/", "../notes.md", "/documents?a=1", "#heading",
@@ -35,10 +35,60 @@ test("deleting the last Markdown property leaves an empty property block", () =>
   assert.equal(updateMarkdownProperty("priority: 1\nstatus: open", "priority", undefined), "status: open");
 });
 
-test("wiki titles ignore Markdown extensions, headings, and labels", () => {
+test("wiki target extraction retains Markdown extensions and omits headings and labels", () => {
   const body = "[[Note.md#Heading|Label]]\n\n![[Other.MD]]\n\n\x60[[Code.md]]\x60";
-  assert.deepEqual([...wikiLinkTargets(body)], ["note", "other"]);
-  assert.deepEqual([...wikiEmbedTitles(body)], ["other"]);
+  assert.deepEqual([...wikiLinkTargets(body)], ["note.md", "other.md"]);
+  assert.deepEqual([...wikiEmbedTitles(body)], ["other.md"]);
+});
+
+test("editing a YAML property preserves the trailing blank lines of a keep block scalar", () => {
+  const source = "status: draft\nnotes: |+\n  line\n\n\n";
+  const properties = updateMarkdownProperty(source, "status", "published");
+  // The editor adds the newline before the closing front matter delimiter.
+  assert.equal(`${properties}\n`, source.replace("draft", "published"));
+});
+
+test("relative Markdown links and anchors share outgoing Wiki targets", () => {
+  const examples = [
+    ["議事録.md", "議事録.md"],
+    ["folder/議事録.md#見出し", "議事録.md#見出し"],
+    ["%E8%AD%B0%E4%BA%8B%E9%8C%B2.md", "議事録.md"],
+    ["#%E8%A6%8B%E5%87%BA%E3%81%97", "#見出し"],
+  ];
+  for (const [href, target] of examples) {
+    assert.equal(markdownLinkToWikiTarget(href), target);
+    assert.deepEqual([...documentOutgoingLinks(`[link](${href})`).wiki.keys()], [target]);
+  }
+  assert.equal(markdownLinkToWikiTarget("https://host/議事録.md"), undefined);
+  assert.equal(markdownLinkToWikiTarget("%FF.md"), undefined);
+});
+
+test("Wiki targets prefer exact titles before matching without the extension", () => {
+  const markdown = { title: "会議.md" };
+  const plain = { title: "会議" };
+  for (const target of wikiLinkTargets("[[会議.md]] [[会議]] ![[会議.md]]")) {
+    assert.deepEqual(matchWikiDocuments([markdown], target), [markdown]);
+  }
+  assert.deepEqual(matchWikiDocuments([plain, markdown], " 会議.MD "), [markdown]);
+  assert.deepEqual(matchWikiDocuments([plain, markdown], "会議"), [plain]);
+  assert.deepEqual(matchWikiDocuments([plain], "会議.md"), [plain]);
+});
+
+test("typing a trailing backslash into a blank cell preserves both columns during continued editing", () => {
+  let state = EditorState.create({
+    doc: "| First | Second |\n| --- | --- |\n| | B |",
+    extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
+  });
+  const rows = () => readMarkdownTable(state, syntaxTree(state).topNode.firstChild).rows;
+  let { from, to } = rows()[1][0];
+  for (const value of ["C:", "C:\\", "", "D:\\"]) {
+    const change = markdownTableCellChange(state, from, to, value);
+    state = state.update({ changes: change }).state;
+    from = change.contentFrom;
+    to = from + value.length;
+    assert.deepEqual(rows()[1].map((cell) => cell.text), [value, "B"]);
+  }
+  assert.match(state.doc.toString(), /\| D:\\ \| B \|$/);
 });
 
 test("documents cannot move out of their vault into the unfiled root", () => {

@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { syntaxTree } from "@codemirror/language";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+
+const src = new URL("../src/", import.meta.url);
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) specifier = new URL(specifier.slice(2), src).href;
+    if (specifier === "next/link") return nextResolve("next/link.js", context);
+    if (context.parentURL?.startsWith(src.href) && /^(?:\.|file:)/.test(specifier)) {
+      const url = new URL(specifier, context.parentURL).href;
+      for (const suffix of ["", ".ts", ".tsx"]) {
+        try { return nextResolve(url + suffix, context); } catch (error) {
+          if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+        }
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (!url.startsWith(src.href) || !/\.tsx?$/.test(url)) return nextLoad(url, context);
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
+      fileName: url,
+    });
+    return { format: "module", source: outputText, shortCircuit: true };
+  },
+});
+
+const { MarkdownPreview, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
+const { moveToSkippedLine, typewriterScrolling, typewriterScrollRatio, typewriterScrollTop } = await import("../src/features/documents/components/markdown-live-editor.tsx");
+const { DocumentBacklinks } = await import("../src/features/documents/components/document-backlinks.tsx");
+const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
+const { obsidianMarkdown } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
+const { resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
+const { restoreDocumentDraft } = await import("../src/features/documents/hooks/use-document-drafts.ts");
+const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
+  readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
+hooks.deregister();
+
+test("preview preserves indented code directly after LF or CRLF front matter", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const body = ["---", "title: test", "---", "", "    sample()"].join(newline);
+    assert.equal(splitMarkdownPreview(body).markdown, "    sample()");
+    assert.match(renderToStaticMarkup(createElement(MarkdownPreview, { body })), /<pre><code>sample\(\)/);
+  }
+});
+
+test("callout previews remove the marker and omit an empty body", () => {
+  const render = (body) => renderToStaticMarkup(createElement(MarkdownPreview, { body, onOpenWiki: () => true }));
+  const empty = render("> [!note]- Custom title");
+  assert.match(empty, /<details[^>]*><summary[^>]*>Custom title<\/summary>\s*<\/details>/);
+  const filled = render("> [!note]\n> See [agenda](folder/議事録.md#見出し)");
+  assert.match(filled, /<aside[^>]*>.*<strong[^>]*>NOTE<\/strong>/s);
+  assert.match(filled, /<button type="button"[^>]*>agenda<\/button>/);
+  assert.doesNotMatch(filled, /\[!note\]/i);
+});
+
+test("read-only previews render document links as text and retain external links", () => {
+  const body = "[議事録](議事録.md) [Site](https://example.com/)";
+  const html = renderToStaticMarkup(createElement(MarkdownPreview, { body }));
+  assert.match(html, /<span[^>]*>議事録<\/span>/);
+  assert.match(html, /<a href="https:\/\/example.com\/"[^>]*>Site<\/a>/);
+});
+
+test("embedded previews retain Wiki navigation and select exact titles", () => {
+  const current = { id: "source", title: "Source", body: "![[会議.md]]" };
+  const exact = { id: "exact", title: "会議.md", body: "[[#見出し|Jump]] and [[議事録]]" };
+  const plain = { id: "plain", title: "会議", body: "Plain title" };
+  assert.deepEqual(resolveEmbed("会議", current, [exact]), { title: exact.title, body: exact.body });
+  assert.deepEqual(resolveEmbed("会議", current, [exact, plain]), { title: plain.title, body: plain.body });
+  assert.equal(resolveEmbed("会議.md", current, [{ ...exact, body: undefined }, plain]), undefined);
+  const preview = renderToStaticMarkup(createElement(MarkdownPreview, {
+    body: current.body, embedContext: { ...current, documents: [exact, plain] }, onOpenWiki: () => true,
+  }));
+  assert.match(preview, /<figcaption[^>]*>会議\.md<\/figcaption>/);
+  assert.match(preview, /<button[^>]*>Jump<\/button> and <button[^>]*>議事録<\/button>/);
+});
+
+test("backlinks use exact and fallback matching across the same title set", () => {
+  const exact = { id: "exact", title: "会議.md" };
+  const plain = { id: "plain", title: "会議" };
+  const exactLink = { id: "one", title: "Exact reference", body: "[[会議.md]]" };
+  const plainLink = { id: "two", title: "Plain reference", body: "[[会議]]" };
+  const render = (entries) => renderToStaticMarkup(createElement(DocumentBacklinks, { current: exact, entries }));
+  assert.match(render([exact, exactLink, plainLink]), /Exact reference.*Plain reference/s);
+  assert.doesNotMatch(render([exact, plain, exactLink, plainLink]), /Plain reference/);
+});
+
+test("recovery rebases a stale draft and retries only attempts for the current revision", () => {
+  const draft = { title: "Draft", body: "Local body", revision: 2 };
+  const attempt = { title: draft.title, body: draft.body, baseRevision: 2, requestId: "attempt" };
+  const record = { draft, attempt };
+  assert.deepEqual(restoreDocumentDraft(record, 3), { draft: { ...draft, revision: 3 }, attempt: undefined });
+  assert.deepEqual(restoreDocumentDraft(record, 2), { draft, attempt });
+  assert.deepEqual(restoreDocumentDraft(record, undefined), { draft, attempt: undefined });
+});
+
+function mockDraftStorage(context) {
+  const values = new Map();
+  const storage = {
+    get length() { return values.size; },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const window = new EventTarget();
+  for (const [key, value] of Object.entries({ localStorage: storage, window })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    context.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else delete globalThis[key];
+    });
+  }
+  return { storage, values, window };
+}
+
+test("sign-out discards memory drafts when localStorage access raises SecurityError", (context) => {
+  const { storage } = mockDraftStorage(context);
+  const denied = () => { throw new DOMException("Access denied", "SecurityError"); };
+  context.mock.getter(storage, "length", denied);
+  context.mock.method(storage, "setItem", denied);
+  const remove = context.mock.method(storage, "removeItem", denied);
+  const owner = "unavailable";
+  const key = documentDraftStoragePrefix(owner) + "document/session";
+  assert.equal(writeDocumentDraft(key, "draft"), false);
+  assert.equal(readDocumentDraft(key), "draft");
+  assert.doesNotThrow(() => discardDocumentDraftsAfterSignOut(owner));
+  assert.deepEqual(documentDraftKeys(owner, true), []);
+  assert.equal(remove.mock.callCount(), 0);
+});
+
+test("deletion purges every session of one document from storage and memory", (context) => {
+  const { storage, values } = mockDraftStorage(context);
+  const owner = "purge";
+  const prefix = documentDraftStoragePrefix(owner);
+  const keys = ["file/one", "file/two", "file/memory", "file-copy/one"].map((suffix) => prefix + suffix);
+  for (const key of [keys[0], keys[1], keys[3]]) writeDocumentDraft(key, "saved draft");
+  context.mock.method(storage, "setItem", () => { throw new DOMException("Quota", "QuotaExceededError"); });
+  assert.equal(writeDocumentDraft(keys[2], "memory draft"), false);
+  purgeDocumentDrafts(owner, "file");
+  assert.deepEqual([...values.keys()], [keys[3]]);
+  assert.deepEqual(documentDraftKeys(owner), [keys[3]]);
+});
+
+test("sign-out reports failure to remove a persistent draft", (context) => {
+  const { storage } = mockDraftStorage(context);
+  const owner = "readable";
+  writeDocumentDraft(documentDraftStoragePrefix(owner) + "file/session", "persistent");
+  context.mock.method(storage, "removeItem", () => { throw new DOMException("Access denied", "SecurityError"); });
+  assert.throws(() => discardDocumentDraftsAfterSignOut(owner), /Could not discard/);
+});
+
+test("arrow jumps into rendered lines preserve the logical column and goal column", () => {
+  const doc = "long line\nxy\nlong line\nlast line";
+  for (const [start, end, direction, extend] of [[5, 12, 1, false], [17, 12, -1, true]]) {
+    const state = EditorState.create({ doc, selection: EditorSelection.create([EditorSelection.cursor(start, 0, undefined, 44)]) });
+    let selection;
+    const view = { state, moveVertically: () => EditorSelection.cursor(direction === 1 ? 23 : 0, 0, undefined, 99),
+      dispatch: (transaction) => { selection = state.update(transaction).state.selection.main; } };
+    assert.equal(moveToSkippedLine(view, direction, extend), true);
+    assert.equal(selection.head, end);
+    assert.equal(selection.anchor, extend ? start : end);
+    assert.equal(selection.goalColumn, 44);
+  }
+});
+
+test("active task markers stay editable and active block styles remain visible", () => {
+  const doc = "- [x] Done\n\n> [!note]\n> Text\n\n```\ncode\n```";
+  const state = EditorState.create({
+    doc,
+    selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(doc.indexOf("> Text")), EditorSelection.cursor(doc.indexOf("code"))]),
+    extensions: [EditorState.allowMultipleSelections.of(true), markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), markdownDecorations],
+  });
+  assert.ok(syntaxTree(state).length);
+  const view = { state, visibleRanges: [{ from: 0, to: doc.length }], viewport: { from: 0, to: doc.length }, hasFocus: true };
+  const plugin = markdownDecorations.create(view);
+  view.plugin = () => plugin;
+  const classes = [];
+  plugin.decorations.between(0, doc.length, (_from, _to, decoration) => { classes.push(decoration.spec.class); });
+  for (const name of ["md-task-completed", "md-callout", "md-quote", "md-code-block"]) assert.ok(classes.includes(name));
+  const atomic = state.facet(EditorView.atomicRanges)[0](view);
+  const ranges = [];
+  atomic.between(0, doc.length, (from, to) => { ranges.push([from, to]); });
+  assert.ok(ranges.every(([from, to]) => from >= doc.indexOf("> [!note]") && from < to));
+  assert.ok(ranges.length > 0);
+});
+
+test("typewriter scrolling uses the cursor side even when coordinates need a second measurement", () => {
+  const state = EditorState.create({ doc: "wrapped text", extensions: [typewriterScrolling()] });
+  const container = {
+    scrollTop: 200, scrollHeight: 1000,
+    getBoundingClientRect: () => ({ top: 0, height: 500 }),
+  };
+  const dom = { parentElement: container, ownerDocument: { defaultView: { getComputedStyle: () => ({ overflowY: "auto" }) } } };
+  const coordsCalls = [];
+  let request;
+  const view = {
+    state, dom,
+    coordsAtPos(pos, side) {
+      coordsCalls.push([pos, side]);
+      return coordsCalls.length === 1 ? null : { top: 320, bottom: 340 };
+    },
+    requestMeasure: (measure) => { request = measure; },
+  };
+  const [scroll] = state.facet(EditorView.scrollHandler);
+  assert.equal(scroll(view, EditorSelection.cursor(7, -1)), false);
+  request.write(request.read());
+  assert.deepEqual(coordsCalls, [[7, -1], [7, -1]]);
+  assert.equal(container.scrollTop, 240);
+});
+
+test("a pointer selection suppresses one scroll and does not suppress a same-position jump", () => {
+  const state = EditorState.create({ doc: "hello", extensions: [typewriterScrolling()] });
+  const [update] = state.facet(EditorView.updateListener);
+  const [scroll] = state.facet(EditorView.scrollHandler);
+  const range = state.selection.main;
+  let measurements = 0;
+  const view = {
+    state, dom: { ownerDocument: { defaultView: null } },
+    coordsAtPos: () => null,
+    requestMeasure: () => { measurements++; },
+  };
+  const click = state.update({ selection: state.selection, userEvent: "select.pointer" });
+  const jump = state.update({ scrollIntoView: true });
+  update({ selectionSet: true, docChanged: false, transactions: [click] });
+  scroll(view, range);
+  assert.equal(measurements, 0);
+  scroll(view, range);
+  assert.equal(measurements, 1);
+  update({ selectionSet: true, docChanged: false, transactions: [click] });
+  update({ selectionSet: false, docChanged: false, transactions: [jump] });
+  scroll(view, range);
+  assert.equal(measurements, 2);
+});
+
+test("typewriter scroll keeps the cursor slightly below center and stops at the top title", () => {
+  assert.ok(typewriterScrollRatio > 0.5 && typewriterScrollRatio < 0.65);
+  const targetY = 100 + 500 * typewriterScrollRatio;
+  assert.equal(typewriterScrollTop({
+    scrollTop: 300,
+    containerTop: 100,
+    containerHeight: 500,
+    scrollHeight: 2000,
+    cursorTop: targetY + 40,
+    cursorBottom: targetY + 60,
+  }), 350);
+  assert.equal(typewriterScrollTop({
+    scrollTop: 30,
+    containerTop: 100,
+    containerHeight: 500,
+    scrollHeight: 2000,
+    cursorTop: 160,
+    cursorBottom: 180,
+  }), 0);
+  assert.equal(typewriterScrollTop({
+    scrollTop: 1480,
+    containerTop: 100,
+    containerHeight: 500,
+    scrollHeight: 2000,
+    cursorTop: targetY + 80,
+    cursorBottom: targetY + 100,
+  }), 1500);
+});
