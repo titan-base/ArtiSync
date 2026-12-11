@@ -196,7 +196,7 @@ test("active task markers stay editable and active block styles remain visible",
   assert.ok(ranges.length > 0);
 });
 
-test("typewriter scrolling uses the cursor side even when coordinates need a second measurement", () => {
+test("typewriter scrolling defers layout reads to requestMeasure and uses cursor side", () => {
   const state = EditorState.create({ doc: "wrapped text", extensions: [typewriterScrolling()] });
   const container = {
     scrollTop: 200, scrollHeight: 1000,
@@ -204,20 +204,29 @@ test("typewriter scrolling uses the cursor side even when coordinates need a sec
   };
   const dom = { parentElement: container, ownerDocument: { defaultView: { getComputedStyle: () => ({ overflowY: "auto" }) } } };
   const coordsCalls = [];
+  let updating = true;
   let request;
   const view = {
     state, dom,
+    viewport: { from: 0, to: 12 },
     coordsAtPos(pos, side) {
+      if (updating) throw new Error("Reading the editor layout isn't allowed during an update");
       coordsCalls.push([pos, side]);
-      return coordsCalls.length === 1 ? null : { top: 320, bottom: 340 };
+      return { top: 320, bottom: 340 };
     },
     requestMeasure: (measure) => { request = measure; },
   };
   const [scroll] = state.facet(EditorView.scrollHandler);
-  assert.equal(scroll(view, EditorSelection.cursor(7, -1)), false);
+  assert.equal(scroll(view, EditorSelection.cursor(7, -1)), true);
+  assert.deepEqual(coordsCalls, []);
+  updating = false;
   request.write(request.read());
-  assert.deepEqual(coordsCalls, [[7, -1], [7, -1]]);
+  assert.deepEqual(coordsCalls, [[7, -1]]);
   assert.equal(container.scrollTop, 240);
+
+  updating = true;
+  view.viewport = { from: 0, to: 4 };
+  assert.equal(scroll(view, EditorSelection.cursor(7, -1)), false);
 });
 
 test("a pointer selection suppresses one scroll and does not suppress a same-position jump", () => {
@@ -228,19 +237,20 @@ test("a pointer selection suppresses one scroll and does not suppress a same-pos
   let measurements = 0;
   const view = {
     state, dom: { ownerDocument: { defaultView: null } },
-    coordsAtPos: () => null,
+    viewport: { from: 0, to: 5 },
+    coordsAtPos: () => { throw new Error("Reading the editor layout isn't allowed during an update"); },
     requestMeasure: () => { measurements++; },
   };
   const click = state.update({ selection: state.selection, userEvent: "select.pointer" });
   const jump = state.update({ scrollIntoView: true });
   update({ selectionSet: true, docChanged: false, transactions: [click] });
-  scroll(view, range);
+  assert.equal(scroll(view, range), false);
   assert.equal(measurements, 0);
-  scroll(view, range);
+  assert.equal(scroll(view, range), true);
   assert.equal(measurements, 1);
   update({ selectionSet: true, docChanged: false, transactions: [click] });
   update({ selectionSet: false, docChanged: false, transactions: [jump] });
-  scroll(view, range);
+  assert.equal(scroll(view, range), true);
   assert.equal(measurements, 2);
 });
 

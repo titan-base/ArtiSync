@@ -82,17 +82,14 @@ export function typewriterScrolling() {
         pointerSelection = false;
         return false;
       }
-      const measured = measureTypewriterScroll(view, range);
-      if (measured) {
-        applyTypewriterScroll(measured);
-        return true;
-      }
+      const head = Math.min(range.head, view.state.doc.length);
+      const inViewport = head >= view.viewport.from && head <= view.viewport.to;
       view.requestMeasure({
         key: typewriterScrollKey,
         read: () => measureTypewriterScroll(view, range),
         write: applyTypewriterScroll,
       });
-      return false;
+      return inViewport;
     }),
     EditorView.updateListener.of((update) => {
       if (update.selectionSet || update.docChanged || update.transactions.some((transaction) => transaction.scrollIntoView)) {
