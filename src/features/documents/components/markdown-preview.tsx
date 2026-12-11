@@ -1,12 +1,12 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { Children, cloneElement, isValidElement, type ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { MathPreview, MermaidPreview } from "./markdown-renderers";
 import { MarkdownProperties } from "./markdown-properties";
-import { markdownFrontMatter, resolveEmbed, type EmbeddedDocument } from "../markdown/markdown-embedded-content";
+import { markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
-import { previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/obsidian-markdown";
+import { markdownLinkToWikiTarget, previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/obsidian-markdown";
 import type { Root, RootContent } from "hast";
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
 
@@ -42,30 +42,44 @@ function markPreviewChanges(changes?: PreviewChanges) {
 
 export function splitMarkdownPreview(body: string) {
   const properties = markdownFrontMatter(body);
-  const markdown = withoutMarkdownComments(properties ? body.slice(properties[0].length).trimStart() : body);
+  const markdown = withoutMarkdownComments(properties ? body.slice(properties[0].length).replace(/^(?:\r?\n)+/, "") : body);
   return { properties: properties?.[1], markdown };
 }
 
 const wikiPrefix = "artisync-wiki:";
 const calloutMarker = /^\[!([\w-]+)\]([+-]?)[ \t]*([^\n]*)(?:\n|$)/;
 
-function dropCalloutMarker(children: ReactNode, markerLength: number) {
-  const blocks = Children.toArray(children);
-  const index = blocks.findIndex((child) => isValidElement(child) && child.type === "p");
-  const paragraph = blocks[index];
-  if (!isValidElement<{ children?: ReactNode }>(paragraph)) return children;
-  const content = Children.toArray(paragraph.props.children);
-  if (typeof content[0] !== "string") return children;
-  content[0] = content[0].slice(markerLength);
-  blocks[index] = cloneElement(paragraph, undefined, content);
-  return blocks;
+function renderCallouts() {
+  return (tree: Root) => {
+    function visit(node: RootContent) {
+      if (node.type !== "element") return;
+      if (node.tagName === "blockquote") {
+        const index = node.children.findIndex((child) => child.type === "element");
+        const paragraph = node.children[index];
+        if (paragraph?.type === "element" && paragraph.tagName === "p") {
+          const first = paragraph.children[0];
+          const match = first?.type === "text" ? calloutMarker.exec(first.value) : null;
+          if (match && first.type === "text") {
+            const [, type, fold, title] = match;
+            node.properties.dataCalloutHeading = title.trim() || type.toUpperCase();
+            node.properties.dataCalloutFold = fold;
+            first.value = first.value.slice(match[0].length);
+            if (!first.value) paragraph.children.shift();
+            if (!paragraph.children.length) node.children.splice(index, 1);
+          }
+        }
+      }
+      node.children.forEach(visit);
+    }
+    tree.children.forEach(visit);
+  };
 }
 
 export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
   body: string;
   changes?: PreviewChanges;
   onOpenWiki?: (target: string) => boolean;
-  embedContext?: { id: string; title: string; documents: readonly EmbeddedDocument[] };
+  embedContext?: { id: string; title: string; documents: readonly EmbedCandidate[] };
 }) {
   const { properties, markdown } = splitMarkdownPreview(body);
   const color = changes?.kind === "added"
@@ -78,7 +92,7 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
       {markdown ? (
         <Markdown
           remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={changes ? [markdownTableBreaks, [markPreviewChanges, changes]] : [markdownTableBreaks]}
+          rehypePlugins={[markdownTableBreaks, renderCallouts, [markPreviewChanges, changes]]}
           components={{
             p: ({ children, node, ...props }) => {
               const link = node?.children.length === 1 ? node.children[0] : undefined;
@@ -93,32 +107,28 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
               const embedded = resolveEmbed(target, { id: embedContext.id, title: embedContext.title, body }, embedContext.documents);
               return embedded ? <figure className="border-l-2 border-violet-200 pl-2">
                 <figcaption className="px-4 text-xs font-medium text-violet-700">{embedded.title}</figcaption>
-                <MarkdownPreview body={embedded.body} />
+                <MarkdownPreview body={embedded.body} onOpenWiki={onOpenWiki} />
               </figure> : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {target}</p>;
             },
             a: ({ href, children }) => {
               if (!href || href.startsWith(previewWikiEmbedPrefix)) return <span>{children}</span>;
               if (/^https?:\/\//i.test(href)) return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
-              if (!href.startsWith(wikiPrefix)) return <a href={href}>{children}</a>;
-              return onOpenWiki
-                ? <button type="button" className="text-violet-700 underline"
-                    onClick={() => onOpenWiki(decodeURIComponent(href.slice(wikiPrefix.length)))}>{children}</button>
-                : <span className="text-violet-700">{children}</span>;
+              const wiki = href.startsWith(wikiPrefix);
+              const target = wiki ? decodeURIComponent(href.slice(wikiPrefix.length)) : markdownLinkToWikiTarget(href);
+              if (target && onOpenWiki) return <button type="button" className="text-violet-700 underline"
+                onClick={() => onOpenWiki(target)}>{children}</button>;
+              return wiki || target ? <span className="text-violet-700">{children}</span> : <a href={href}>{children}</a>;
             },
             blockquote: ({ children, node, ...props }) => {
-              const paragraph = node?.children.find((child) => child.type === "element" && child.tagName === "p");
-              const first = paragraph?.type === "element" ? paragraph.children[0] : undefined;
-              const match = first?.type === "text" ? calloutMarker.exec(first.value) : null;
-              if (!match) return <blockquote {...props}>{children}</blockquote>;
-              const [, type, fold, title] = match;
-              const heading = title.trim() || type.toUpperCase();
-              const body = dropCalloutMarker(children, match[0].length);
+              const heading = node?.properties.dataCalloutHeading;
+              if (typeof heading !== "string") return <blockquote {...props}>{children}</blockquote>;
+              const fold = node?.properties.dataCalloutFold;
               const headingChange = node?.position && changes?.lines.has(node.position.start.line) ? changes.kind : undefined;
               const className = "my-3 rounded-md border-l-4 border-violet-400 bg-violet-50 px-3 py-2";
               return fold ? <details className={className} open={fold === "+"}>
-                <summary data-markdown-change={headingChange} className="cursor-pointer font-semibold text-violet-800">{heading}</summary>{body}
+                <summary data-markdown-change={headingChange} className="cursor-pointer font-semibold text-violet-800">{heading}</summary>{children}
               </details> : <aside className={className}>
-                <strong data-markdown-change={headingChange} className="text-violet-800">{heading}</strong>{body}
+                <strong data-markdown-change={headingChange} className="text-violet-800">{heading}</strong>{children}
               </aside>;
             },
             img: ({ alt }) => <span>{alt || "画像"}</span>,

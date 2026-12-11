@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { DocumentContent, DocumentEntry } from "@/server/domain/documents/documents";
-import type { EmbeddedDocument } from "../markdown/markdown-embedded-content";
+import type { EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { DocumentActions } from "./document-actions";
 import { DocumentEditor } from "./document-editor";
 import { MarkdownPreview } from "./markdown-preview";
@@ -17,7 +17,7 @@ export function DocumentPane({ entry, draft, conflict, error, saving, deleting, 
   anchor?: { name: string };
   onAnchorConsumed: (anchor: { name: string }) => void;
   replacement?: number;
-  embedDocuments: readonly EmbeddedDocument[];
+  embedDocuments: readonly EmbedCandidate[];
   headingJump?: { position: number };
   onRename: () => void;
   onOpenWiki: (target: string) => boolean;

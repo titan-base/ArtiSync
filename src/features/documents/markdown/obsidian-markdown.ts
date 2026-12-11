@@ -100,8 +100,31 @@ export function withPreviewWikiLinks(body: string, includeEmbeds = false) {
   return parts.join("") + body.slice(previous);
 }
 
+function wikiTitle(title: string) {
+  return title.trim().normalize().toLowerCase();
+}
+
 export function normalizeWikiTitle(title: string) {
-  return title.trim().replace(/\.md$/i, "").normalize().toLowerCase();
+  return wikiTitle(title).replace(/\.md$/, "");
+}
+
+export function matchWikiDocuments<T extends { title: string }>(entries: readonly T[], target: string): T[] {
+  const title = wikiTitle(target);
+  const exact = entries.filter((entry) => wikiTitle(entry.title) === title);
+  if (exact.length) return exact;
+  const fallback = normalizeWikiTitle(title);
+  return entries.filter((entry) => normalizeWikiTitle(entry.title) === fallback);
+}
+
+export function markdownLinkToWikiTarget(href: string) {
+  if (!href.startsWith("#") && (/^(?:[a-z][\w+.-]*:|\/)/i.test(href) || !/\.md(?:#|$)/i.test(href))) return;
+  try {
+    const [path, ...fragment] = href.split("#");
+    const title = decodeURIComponent(path).split("/").at(-1) ?? "";
+    return [title, ...fragment.map(decodeURIComponent)].join("#") || undefined;
+  } catch {
+    return;
+  }
 }
 
 export function wikiLinkTargets(body: string) {
@@ -111,7 +134,7 @@ export function wikiLinkTargets(body: string) {
       if (name !== "WikiLink" && name !== "WikiEmbed") return;
       const { target: path } = splitWikiLabel(body.slice(from + (name === "WikiEmbed" ? 3 : 2), to - 2));
       const [target] = path.split("#", 1);
-      const title = normalizeWikiTitle(target);
+      const title = wikiTitle(target);
       if (title) targets.add(title);
       return false;
     },
@@ -125,7 +148,7 @@ export function wikiEmbedTitles(body: string) {
     enter({ name, from, to }) {
       if (name !== "WikiEmbed") return;
       const { target } = splitWikiLabel(body.slice(from + 3, to - 2));
-      const title = normalizeWikiTitle(target.split("#", 1)[0]);
+      const title = wikiTitle(target.split("#", 1)[0]);
       if (title) titles.add(title);
       return false;
     },
@@ -149,13 +172,9 @@ export function documentOutgoingLinks(body: string) {
         const value = body.slice(url.from, url.to);
         if (/^https?:\/\//i.test(value)) {
           external.add(value);
-        } else if (value.startsWith("#") || /\.md(?:#|$)/i.test(value)) {
-          try {
-            const [path, ...heading] = decodeURIComponent(value).split("#");
-            const title = path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "";
-            const target = [title, ...heading].join("#");
-            if (target && !wiki.has(target)) wiki.set(target, target);
-          } catch { /* Ignore malformed URL escapes. */ }
+        } else {
+          const target = markdownLinkToWikiTarget(value);
+          if (target && !wiki.has(target)) wiki.set(target, target);
         }
       }
     },

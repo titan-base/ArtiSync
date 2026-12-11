@@ -111,7 +111,7 @@ export function buildMarkdownDecorations(view: EditorView) {
         if (marker) {
           const last = Math.min(doc.lineAt(Math.max(from, to - 1)).number, visibleEnd);
           for (let number = Math.max(first.number, visibleStart); number <= last; number++) {
-            if (!activeLine(number)) decorations.push(Decoration.line({ class: "md-callout" }).range(doc.line(number).from));
+            decorations.push(Decoration.line({ class: "md-callout" }).range(doc.line(number).from));
           }
           if (!activeLine(first.number)) {
             const start = first.from + marker[0].indexOf("[");
@@ -123,7 +123,6 @@ export function buildMarkdownDecorations(view: EditorView) {
       if (style) {
         const last = doc.lineAt(Math.max(from, to - 1)).number;
         for (let number = Math.max(first.number, visibleStart); number <= Math.min(last, visibleEnd); number++) {
-          if (activeLine(number) && lineStyles[name] && !style.startsWith("md-heading-")) continue;
           const line = doc.line(number);
           if (lineStyles[name]) {
             decorations.push(Decoration.line({ class: style }).range(line.from));
@@ -141,13 +140,15 @@ export function buildMarkdownDecorations(view: EditorView) {
       if (name === "TaskMarker") {
         const end = Math.min(first.to, node.parent?.to ?? first.to);
         const label = doc.sliceString(to, end).trim();
-        decorations.push(Decoration.replace({ widget: new TaskCheckbox(from, content, label) }).range(from, to));
+        if (!activeLine(first.number)) {
+          decorations.push(Decoration.replace({ widget: new TaskCheckbox(from, content, label) }).range(from, to));
+        }
         if (/^\[x\]$/i.test(content) && to < end) {
           decorations.push(Decoration.mark({ class: "md-task-completed" }).range(to, end));
         }
         return;
       }
-      if (name === "ListMark") {
+      if (name === "ListMark" && !activeLine(first.number)) {
         const marker = node.parent?.getChild("Task")?.getChild("TaskMarker");
         if (marker && doc.lineAt(marker.from).number === first.number) {
           decorations.push(hidden.range(from, marker.from));
@@ -190,12 +191,18 @@ export const markdownDecorations = ViewPlugin.fromClass(class {
       this.decorations = buildMarkdownDecorations(update.view);
     }
   }
-}, { decorations: (plugin) => plugin.decorations });
+}, {
+  decorations: (plugin) => plugin.decorations,
+  provide: (plugin) => EditorView.atomicRanges.of((view) =>
+    (view.plugin(plugin)?.decorations ?? Decoration.none).update({
+      filter: (from, to, decoration) => decoration.point && from < to,
+    })),
+});
 
 export const markdownEditorTheme = EditorView.theme({
   "&": { minHeight: "55vh", fontSize: "1rem", color: "#1e293b" },
   "&.cm-focused": { outline: "none" },
-  ".cm-content": { minHeight: "55vh", padding: "0 0 3rem", fontFamily: "inherit", caretColor: "#6d28d9" },
+  ".cm-content": { minHeight: "55vh", padding: "0 0 45dvh", fontFamily: "inherit", caretColor: "#6d28d9" },
   ".cm-line": { padding: "0 0.5rem", lineHeight: "1.7" },
   ".cm-line.md-properties-source": { fontFamily: "monospace", fontSize: "0.875em" },
   ".cm-line.md-heading-1": { fontSize: "1.8em", fontWeight: "700" },

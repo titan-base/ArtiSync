@@ -10,6 +10,7 @@ import { splitWikiLabel } from "./obsidian-markdown";
 
 export type EmbedContent = { title: string; body: string };
 type EmbedResolver = (target: string, source: string) => EmbedContent | undefined;
+type OpenWiki = (target: string, view: EditorView) => boolean;
 type Enhancement = {
   kind: "properties" | "math" | "diagram" | "embed" | "callout";
   from: number;
@@ -28,7 +29,7 @@ const focusedEffect = StateEffect.define<boolean>();
 export const refreshMarkdownEmbeds = StateEffect.define<null>();
 
 class PreviewWidget extends WidgetType {
-  constructor(readonly item: Enhancement) { super(); }
+  constructor(readonly item: Enhancement, readonly openWiki: OpenWiki) { super(); }
 
   eq(other: PreviewWidget) {
     const a = this.item;
@@ -45,6 +46,7 @@ class PreviewWidget extends WidgetType {
 
   toDOM(view: EditorView) {
     const item = this.item;
+    const onOpenWiki = (target: string) => this.openWiki(target, view);
     const element = view.dom.ownerDocument.createElement(item.block ? "div" : "span");
     if (item.block) element.className = "mx-2 rounded-md border border-slate-200 bg-white p-3";
     const root = createRoot(element);
@@ -90,18 +92,18 @@ class PreviewWidget extends WidgetType {
         {item.kind === "callout" && (item.folded === undefined ? (
           <aside className="rounded-md border-l-4 border-violet-400 bg-violet-50 p-3">
             <strong className="text-sm text-violet-800">{item.label}</strong>
-            <MarkdownPreview body={item.source} />
+            {item.source.trim() && <MarkdownPreview body={item.source} onOpenWiki={onOpenWiki} />}
           </aside>
         ) : (
           <details open={!item.folded} className="rounded-md border-l-4 border-violet-400 bg-violet-50 p-3">
             <summary className="cursor-pointer text-sm font-semibold text-violet-800">{item.label}</summary>
-            <MarkdownPreview body={item.source} />
+            {item.source.trim() && <MarkdownPreview body={item.source} onOpenWiki={onOpenWiki} />}
           </details>
         ))}
         {item.kind === "embed" && (item.embed ? (
           <figure className="border-l-2 border-violet-200 pl-2">
             <figcaption className="px-4 text-xs font-medium text-violet-700">{item.embed.title}</figcaption>
-            <MarkdownPreview body={item.embed.body} />
+            <MarkdownPreview body={item.embed.body} onOpenWiki={onOpenWiki} />
           </figure>
         ) : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {item.source}</p>)}
       </>,
@@ -179,17 +181,17 @@ function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
   return [...blocks, ...inline];
 }
 
-function buildPreviews(state: EditorState, focused: boolean, items: Enhancement[]) {
+function buildPreviews(state: EditorState, focused: boolean, items: Enhancement[], openWiki: OpenWiki) {
   return Decoration.set(items.filter((item) => !focused ||
     !state.selection.ranges.some((range) => range.from <= item.to && range.to >= item.from))
-    .map((item) => Decoration.replace({ widget: new PreviewWidget(item), block: item.block }).range(item.from, item.to)), true);
+    .map((item) => Decoration.replace({ widget: new PreviewWidget(item, openWiki), block: item.block }).range(item.from, item.to)), true);
 }
 
-export function markdownEnhancements(resolveEmbed: EmbedResolver) {
+export function markdownEnhancements(resolveEmbed: EmbedResolver, openWiki: OpenWiki) {
   const field = StateField.define({
     create(state) {
       const items = readEnhancements(state, resolveEmbed);
-      return { focused: false, items, decorations: buildPreviews(state, false, items) };
+      return { focused: false, items, decorations: buildPreviews(state, false, items, openWiki) };
     },
     update(previous, transaction) {
       const focus = transaction.effects.find((effect) => effect.is(focusedEffect));
@@ -198,7 +200,7 @@ export function markdownEnhancements(resolveEmbed: EmbedResolver) {
       if (!focus && !transaction.selection && !needsParse) return previous;
       const focused = focus?.value ?? previous.focused;
       const items = needsParse ? readEnhancements(transaction.state, resolveEmbed) : previous.items;
-      return { focused, items, decorations: buildPreviews(transaction.state, focused, items) };
+      return { focused, items, decorations: buildPreviews(transaction.state, focused, items, openWiki) };
     },
     provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
   });

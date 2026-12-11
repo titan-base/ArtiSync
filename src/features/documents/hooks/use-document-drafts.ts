@@ -2,13 +2,20 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import type { DocumentContent, DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
 import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
-  removeDocumentDraft, writeDocumentDraft } from "@/lib/document-draft-storage";
+  purgeDocumentDrafts, removeDocumentDraft, writeDocumentDraft } from "@/lib/document-draft-storage";
 import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
 
 type Draft = DocumentContent & { revision: number };
 type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
 export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
 const maxBytes = 512 * 1024;
+
+export function restoreDocumentDraft(record: RecoveryRecord, savedRevision: number | undefined) {
+  const draft = savedRevision !== undefined && savedRevision > record.draft.revision
+    ? { ...record.draft, revision: savedRevision } : record.draft;
+  const attempt = record.attempt?.baseRevision === savedRevision ? record.attempt : undefined;
+  return { draft, attempt };
+}
 
 async function sendSave(id: string, attempt: SaveAttempt) {
   const send = () => requestDocuments(`/${id}`, {
@@ -191,8 +198,10 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
         return;
       }
       acceptedRecords.current.set(id, record);
-      if (record.attempt) attempts.current.set(id, record.attempt);
-      setDrafts((previous) => ({ ...previous, [id]: record.draft }));
+      const saved = entriesRef.current.find((item) => item.id === id);
+      const { draft, attempt } = restoreDocumentDraft(record, saved?.revision);
+      if (attempt) attempts.current.set(id, attempt);
+      setDrafts((previous) => ({ ...previous, [id]: draft }));
       setErrors((previous) => ({ ...previous, [id]: "" }));
     } catch {
       setRecoveryError(true);
@@ -267,6 +276,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
       attempts.current.delete(id);
       updateEntry(saved);
       if (status === 409) {
+        setDrafts((previous) => ({ ...previous }));
         setConflicts((previous) => ({ ...previous, [id]: saved }));
         return;
       }
@@ -351,5 +361,21 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     setConflicts(remove);
   }
 
-  return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, discard, sessionExpired: sessionExpired || sessionChanged };
+  function purgeDrafts(id: string) {
+    discard(id);
+    recoveryRecords.current.delete(id);
+    acceptedRecords.current.delete(id);
+    setRecoveryOptions((previous) => {
+      const remaining = { ...previous };
+      delete remaining[id];
+      return remaining;
+    });
+    try {
+      purgeDocumentDrafts(ownerId, id);
+    } catch {
+      setRecoveryError(true);
+    }
+  }
+
+  return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired: sessionExpired || sessionChanged };
 }

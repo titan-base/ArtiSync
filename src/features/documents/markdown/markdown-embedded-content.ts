@@ -1,10 +1,12 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
-import type { DocumentEntry } from "@/server/domain/documents/documents";
+import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
+import { matchWikiDocuments } from "./obsidian-markdown";
 
 export type EmbeddedDocument = Pick<DocumentEntry, "id" | "title" | "body">;
+export type EmbedCandidate = Pick<DocumentListing, "id" | "title" | "body">;
 
 export function markdownFrontMatter(body: string) {
-  return /^---[ \t]*\n((?:[^\n]*\n)*?)---[ \t]*(?=\n|$)/.exec(body);
+  return /^---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?=\r?\n|$)/.exec(body);
 }
 
 export function headingLabel(source: string) {
@@ -45,14 +47,13 @@ export function findMarkdownAnchor(body: string, anchor: string) {
   }
 }
 
-export function resolveEmbed(target: string, current: EmbeddedDocument, documents: readonly EmbeddedDocument[]) {
+export function resolveEmbed(target: string, current: EmbeddedDocument, documents: readonly EmbedCandidate[]) {
   const [path, ...parts] = target.split("#");
-  const requestedTitle = path.trim().replace(/\.md$/i, "");
   const anchor = parts.join("#").trim();
-  const key = requestedTitle.normalize().toLowerCase();
-  const matches = key ? documents.filter((item) => item.title.normalize().toLowerCase() === key) : [current];
+  const matches = path.trim() ? matchWikiDocuments(documents, path) : [current];
   if (matches.length !== 1) return;
   const match = matches[0].id === current.id ? current : matches[0];
+  if (match.body === undefined) return;
   if (!anchor) return match.id === current.id ? undefined : { title: match.title, body: match.body };
   const range = findMarkdownAnchor(match.body, anchor);
   if (!range) return;

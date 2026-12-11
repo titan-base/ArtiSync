@@ -8,7 +8,7 @@ import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds
 import { requestDocuments } from "../api/documents-api";
 import { fetchDocumentContents, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
-import { normalizeWikiTitle, wikiEmbedTitles } from "../markdown/obsidian-markdown";
+import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/obsidian-markdown";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
 import { DocumentPane } from "./document-pane";
@@ -153,7 +153,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, discard, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry, entries);
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry, entries);
   const workspaceId = vault?.id ?? "root";
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const vaultPanel = sideView === "tags" || sideView === "properties";
@@ -164,14 +164,18 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }));
   const pdfBody = sideView === "pdf" ? sideEntry?.body : undefined;
   const pdfEmbedTitles = pdfBody?.includes("![[") ? wikiEmbedTitles(pdfBody) : new Set<string>();
-  const pdfEmbedEntries = visibleEntries.filter((item) => pdfEmbedTitles.has(item.title.normalize().toLowerCase()));
+  const pdfEmbedEntries = [...new Set([...pdfEmbedTitles].flatMap((title) => matchWikiDocuments(visibleEntries, title)))];
   const pdfEmbedDocuments = pdfEmbedEntries.flatMap(({ id, title, body }) =>
     body === undefined ? [] : [{ id, title, body }]);
   const pdfEmbedRevisionKey = pdfEmbedEntries.map(({ id, revision }) => `${id}:${revision}`).sort().join(",");
   const pdfEmbedsLoading = pdfEmbedDocuments.length !== pdfEmbedEntries.length;
+  const embedDocuments = useMemo(() => visibleEntries.map((item) => {
+    const draft = drafts[item.id];
+    return { id: item.id, title: draft?.title ?? item.title, body: draft?.body ?? item.body };
+  }), [visibleEntries, drafts]);
   const openIds = isVault || isMissing ? [] : [...new Set([
     ...openDocuments.map((item) => item.id),
-    ...visibleEntries.filter((item) => embedTitles.has((drafts[item.id]?.title ?? item.title).normalize().toLowerCase())).map((item) => item.id),
+    ...[...embedTitles].flatMap((title) => matchWikiDocuments(embedDocuments, title)).map((item) => item.id),
     ...pdfEmbedEntries.map((item) => item.id),
   ])];
   const openKey = openIds.join(",");
@@ -215,14 +219,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     await refreshList();
     const [latest] = await fetchDocumentContents([id]);
     if (!latest) throw new Error("文書が見つかりません。");
+    markRemoteReplacement(id);
     updateEntry(latest);
   }
 
-  const embedDocuments = useMemo(() => visibleEntries.flatMap((item) => {
-    const draft = drafts[item.id];
-    const body = draft?.body ?? item.body;
-    return body === undefined ? [] : [{ id: item.id, title: draft?.title ?? item.title, body }];
-  }), [visibleEntries, drafts]);
   function openWiki(target: string, source: DocumentEntry, onRight: boolean) {
     const [name, ...fragment] = target.split("#");
     if (!name.trim() && fragment.length) {
@@ -231,7 +231,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       setOutlineJump({ id: source.id, position: anchor.from });
       return true;
     }
-    const matching = visibleEntries.filter((item) => item.title.normalize().toLowerCase() === normalizeWikiTitle(name));
+    const matching = matchWikiDocuments(visibleEntries, name);
     if (matching.length !== 1) return false;
     const match = matching[0];
     const anchor = fragment.join("#").trim();
@@ -322,7 +322,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
         window.history.replaceState(null, "", rightEntry ? entryPath(rightEntry.id) : folderPath(target.folderId));
       }
       setRightId((previous) => previous === target.id || previous === rightEntry?.id && entry?.id === target.id ? undefined : previous);
-      discard(target.id);
+      purgeDrafts(target.id);
       setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => id !== target.id) }));
       setPinnedTabs((previous) => previous.filter((id) => id !== target.id));
       setWikiAnchor((previous) => previous?.id === target.id ? undefined : previous);

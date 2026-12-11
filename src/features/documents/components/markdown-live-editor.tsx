@@ -2,10 +2,10 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
-import { Annotation, ChangeSet, EditorSelection, EditorState, Transaction, type Text } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorSelection, EditorState, Transaction, type SelectionRange, type Text } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { markdownDecorations, markdownEditorTheme } from "../markdown/markdown-decorations";
-import { findMarkdownAnchor, markdownFrontMatter, resolveEmbed, type EmbeddedDocument } from "../markdown/markdown-embedded-content";
+import { findMarkdownAnchor, markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { markdownEnhancements, refreshMarkdownEmbeds } from "../markdown/markdown-enhancements";
 import { canEditMarkdownTable, editMarkdownTable, type TableAction } from "../markdown/table/markdown-table";
 import { markdownTablePreview } from "../markdown/table/markdown-table-preview";
@@ -16,6 +16,91 @@ import { MarkdownNavigation } from "./markdown-navigation";
 import { rebaseMarkdownTextChange } from "../markdown/markdown-text-change";
 
 const syncFromProps = Annotation.define<boolean>();
+const typewriterScrollKey = {};
+export const typewriterScrollRatio = 0.58;
+
+export function typewriterScrollTop({
+  scrollTop,
+  containerTop,
+  containerHeight,
+  scrollHeight,
+  cursorTop,
+  cursorBottom,
+}: {
+  scrollTop: number;
+  containerTop: number;
+  containerHeight: number;
+  scrollHeight: number;
+  cursorTop: number;
+  cursorBottom: number;
+}) {
+  if (containerHeight <= 0) return scrollTop;
+  const targetY = containerTop + containerHeight * typewriterScrollRatio;
+  const cursorY = (cursorTop + cursorBottom) / 2;
+  const maxScrollTop = Math.max(0, scrollHeight - containerHeight);
+  return Math.max(0, Math.min(maxScrollTop, scrollTop + (cursorY - targetY)));
+}
+
+function findScrollContainer(element: HTMLElement) {
+  const win = element.ownerDocument.defaultView;
+  if (!win) return null;
+  for (let current = element.parentElement; current; current = current.parentElement) {
+    const overflowY = win.getComputedStyle(current).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") return current;
+  }
+  return element.ownerDocument.scrollingElement instanceof HTMLElement ? element.ownerDocument.scrollingElement : null;
+}
+
+function measureTypewriterScroll(view: EditorView, range: SelectionRange) {
+  const container = findScrollContainer(view.dom);
+  const side = range.assoc || (range.head > range.anchor ? -1 : 1);
+  const coords = view.coordsAtPos(Math.min(range.head, view.state.doc.length), side);
+  if (!container || !coords) return null;
+  const rect = container.getBoundingClientRect();
+  const nextScrollTop = typewriterScrollTop({
+    scrollTop: container.scrollTop,
+    containerTop: rect.top,
+    containerHeight: rect.height,
+    scrollHeight: container.scrollHeight,
+    cursorTop: coords.top,
+    cursorBottom: coords.bottom,
+  });
+  return { container, nextScrollTop };
+}
+
+function applyTypewriterScroll(measured: ReturnType<typeof measureTypewriterScroll>) {
+  if (measured && Math.abs(measured.nextScrollTop - measured.container.scrollTop) >= 1) {
+    measured.container.scrollTop = measured.nextScrollTop;
+  }
+}
+
+export function typewriterScrolling() {
+  let pointerSelection = false;
+  return [
+    EditorView.scrollHandler.of((view, range) => {
+      if (pointerSelection) {
+        pointerSelection = false;
+        return false;
+      }
+      const measured = measureTypewriterScroll(view, range);
+      if (measured) {
+        applyTypewriterScroll(measured);
+        return true;
+      }
+      view.requestMeasure({
+        key: typewriterScrollKey,
+        read: () => measureTypewriterScroll(view, range),
+        write: applyTypewriterScroll,
+      });
+      return false;
+    }),
+    EditorView.updateListener.of((update) => {
+      if (update.selectionSet || update.docChanged || update.transactions.some((transaction) => transaction.scrollIntoView)) {
+        pointerSelection = update.transactions.some((transaction) => transaction.isUserEvent("select.pointer"));
+      }
+    }),
+  ];
+}
 
 function indentList(view: EditorView, direction: "in" | "out") {
   let node = syntaxTree(view.state).resolve(view.state.selection.main.head, -1);
@@ -24,7 +109,7 @@ function indentList(view: EditorView, direction: "in" | "out") {
   return direction === "in" ? indentMore(view) : indentLess(view);
 }
 
-function moveToSkippedLine(view: EditorView, direction: 1 | -1, extend = false) {
+export function moveToSkippedLine(view: EditorView, direction: 1 | -1, extend = false) {
   const { doc, selection } = view.state;
   const range = selection.main;
   if (view.composing || selection.ranges.length !== 1 || (!extend && !range.empty)) return false;
@@ -36,10 +121,12 @@ function moveToSkippedLine(view: EditorView, direction: 1 | -1, extend = false) 
   // Vertical movement skips rendered block widgets. Enter the adjacent source line
   // so its preview opens and the remaining lines can be reached one at a time.
   const nextLine = doc.line(currentLine.number + direction);
-  const head = direction === 1 ? nextLine.from : nextLine.to;
+  const column = range.head - currentLine.from;
+  const head = Math.min(nextLine.from + column, nextLine.to);
+  const nextRange = extend ? EditorSelection.range(range.anchor, head, range.goalColumn)
+    : EditorSelection.cursor(head, direction, undefined, range.goalColumn);
   view.dispatch({
-    selection: extend ? EditorSelection.range(range.anchor, head, moved.goalColumn)
-      : EditorSelection.cursor(head, direction, undefined, moved.goalColumn),
+    selection: EditorSelection.create([nextRange]),
     scrollIntoView: true,
     userEvent: extend ? "select" : "select.keyboard",
   });
@@ -61,6 +148,7 @@ function applyTool(view: EditorView, tool: MarkdownTool) {
   view.dispatch({
     changes: { from: result.from, to: result.to, insert: result.insert },
     selection: { anchor: result.selection[0], head: result.selection[1] },
+    scrollIntoView: true,
     userEvent: "input",
   });
   view.focus();
@@ -82,7 +170,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
   onAnchorConsumed: (anchor: { name: string }) => void;
   replacement?: number;
   headingJump?: { position: number };
-  embedDocuments: readonly EmbeddedDocument[];
+  embedDocuments: readonly EmbedCandidate[];
   onOpenWiki?: (target: string) => boolean;
   onChange: (body: string) => void;
 }) {
@@ -108,6 +196,12 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
     if (!host.current) return;
     let compositionFrame: number | undefined;
     let pending: { base: Text; body: string; local: ChangeSet; remote: boolean } | undefined;
+
+    function followWiki(target: string, view: EditorView) {
+      const found = target.startsWith("#") ? jumpToAnchor(view, target.slice(1)) : openWiki.current?.(target) ?? false;
+      setLinkError(found ? "" : "リンク先を特定できませんでした。");
+      return found;
+    }
 
     function applyBody(base: Text, body: string, local: ChangeSet, remote: boolean) {
       const changes = rebaseMarkdownTextChange(base, body, local);
@@ -148,7 +242,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
             { key: "Tab", run: (editor) => applyTableAction(editor, "next") || indentList(editor, "in") },
             { key: "Shift-Tab", run: (editor) => applyTableAction(editor, "previous") || indentList(editor, "out") },
             { key: "Shift-Enter", run: (editor) => {
-              editor.dispatch(editor.state.replaceSelection("  \n"), { userEvent: "input" });
+              editor.dispatch(editor.state.replaceSelection("  \n"), { userEvent: "input", scrollIntoView: true });
               return true;
             } },
             ...defaultKeymap,
@@ -162,8 +256,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
               const target = event.target.closest<HTMLElement>("[data-wiki-target]")?.dataset.wikiTarget;
               if (!target) return false;
               event.preventDefault();
-              const found = target.startsWith("#") ? jumpToAnchor(view, target.slice(1)) : openWiki.current?.(target);
-              setLinkError(found ? "" : "リンク先を特定できませんでした。");
+              followWiki(target, view);
               return true;
             },
           }),
@@ -172,9 +265,10 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
           markdownEnhancements((target, source) => {
             const context = embedContext.current;
             return resolveEmbed(target, { id: context.id, title: context.title, body: source }, context.embedDocuments);
-          }),
+          }, followWiki),
           markdownTablePreview,
           markdownEditorTheme,
+          typewriterScrolling(),
           EditorView.updateListener.of((update) => {
             if (update.selectionSet || update.docChanged || update.focusChanged) {
               setInTable(canEditMarkdownTable(update.state));
@@ -241,7 +335,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
     const view = editor.current;
     if (!view || !headingJump) return;
     const position = Math.min(headingJump.position, view.state.doc.length);
-    view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: "center" }) });
+    view.dispatch({ selection: { anchor: position }, scrollIntoView: true, effects: EditorView.scrollIntoView(position, { y: "center" }) });
     view.focus();
   }, [headingJump]);
 
@@ -260,7 +354,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
             const view = editor.current;
             if (!view || markdownFrontMatter(view.state.doc.toString())) return;
             const insert = "---\n---\n\n";
-            view.dispatch({ changes: { from: 0, insert }, selection: { anchor: insert.length }, userEvent: "input.properties" });
+            view.dispatch({ changes: { from: 0, insert }, selection: { anchor: insert.length }, scrollIntoView: true, userEvent: "input.properties" });
           }} className="rounded px-2 py-1 text-xs text-violet-700">プロパティを追加</button>}
         </MarkdownToolbar>
         {navigation && <MarkdownNavigation key={navigation} body={body} mode={navigation} onJump={(from, to) => {

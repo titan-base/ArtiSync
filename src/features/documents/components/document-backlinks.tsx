@@ -1,15 +1,17 @@
 import { useMemo } from "react";
 import type { DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
 import { entryPath } from "../navigation/document-navigation";
-import { wikiLinkTargets } from "../markdown/obsidian-markdown";
+import { matchWikiDocuments, wikiLinkTargets } from "../markdown/obsidian-markdown";
 import { DocumentLink } from "./document-link";
 
 export function DocumentBacklinks({ current, entries }: { current: DocumentSummary; entries: DocumentListing[] }) {
   const links = useMemo(() => {
-    const title = current.title.trim().normalize().toLowerCase();
-    if (entries.filter((entry) => entry.title.trim().normalize().toLowerCase() === title).length !== 1) return [];
-    return entries.filter((entry) => entry.id !== current.id && entry.body !== undefined && wikiLinkTargets(entry.body).has(title));
-  }, [current.id, current.title, entries]);
+    return entries.filter((entry) => entry.id !== current.id && entry.body !== undefined &&
+      [...wikiLinkTargets(entry.body)].some((target) => {
+        const matches = matchWikiDocuments(entries, target);
+        return matches.length === 1 && matches[0].id === current.id;
+      }));
+  }, [current.id, entries]);
   return links.length ? (
     <ul className="space-y-1 text-sm">
       {links.map((entry) => <li key={entry.id}>

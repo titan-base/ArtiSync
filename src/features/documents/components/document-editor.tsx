@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { DocumentContent } from "@/server/domain/documents/documents";
-import type { EmbeddedDocument } from "../markdown/markdown-embedded-content";
+import type { EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { MarkdownLiveEditor } from "./markdown-live-editor";
 
 export function DocumentEditor({ id, content, renameRequest, anchor, onAnchorConsumed, replacement, headingJump, embedDocuments, onOpenWiki, onChange }: {
@@ -11,7 +11,7 @@ export function DocumentEditor({ id, content, renameRequest, anchor, onAnchorCon
   onAnchorConsumed: (anchor: { name: string }) => void;
   replacement?: number;
   headingJump?: { position: number };
-  embedDocuments: readonly EmbeddedDocument[];
+  embedDocuments: readonly EmbedCandidate[];
   onOpenWiki: (target: string) => boolean;
   onChange: (content: DocumentContent) => void;
 }) {
