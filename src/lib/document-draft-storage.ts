@@ -29,18 +29,25 @@ export function documentDraftStoragePrefix(ownerId: string) {
   return `artisync:document-draft:${encodeURIComponent(ownerId)}:`;
 }
 
-export function documentDraftKeys(ownerId: string, includeMemoryOnlyOnFailure = false) {
-  const prefix = documentDraftStoragePrefix(ownerId);
-  const keys = new Set([...memoryDrafts.keys()].filter((key) => key.startsWith(prefix)));
+function persistentDraftKeys(prefix: string, allowUnavailable: boolean) {
+  const keys: string[] = [];
   try {
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
-      if (key?.startsWith(prefix)) keys.add(key);
+      if (key?.startsWith(prefix)) keys.push(key);
     }
   } catch (error) {
-    if (!includeMemoryOnlyOnFailure) throw error;
+    if (!allowUnavailable) throw error;
   }
-  return [...keys];
+  return keys;
+}
+
+export function documentDraftKeys(ownerId: string, includeMemoryOnlyOnFailure = false) {
+  const prefix = documentDraftStoragePrefix(ownerId);
+  return [...new Set([
+    ...[...memoryDrafts.keys()].filter((key) => key.startsWith(prefix)),
+    ...persistentDraftKeys(prefix, includeMemoryOnlyOnFailure),
+  ])];
 }
 
 export function latestDocumentDraftId(ownerId: string, keys: readonly string[]) {
@@ -61,11 +68,14 @@ export function documentDraftSignOutKey(ownerId: string) {
   return `artisync:document-signout:${encodeURIComponent(ownerId)}`;
 }
 
-export function clearDocumentDraftMemory(ownerId: string) {
-  const prefix = documentDraftStoragePrefix(ownerId);
+function clearMemoryByPrefix(prefix: string) {
   for (const key of memoryDrafts.keys()) {
     if (key.startsWith(prefix)) memoryDrafts.delete(key);
   }
+}
+
+export function clearDocumentDraftMemory(ownerId: string) {
+  clearMemoryByPrefix(documentDraftStoragePrefix(ownerId));
 }
 
 export function notifyDocumentSignOut(ownerId: string, discard = false) {
@@ -80,12 +90,23 @@ export function notifyDocumentSignOut(ownerId: string, discard = false) {
   }
 }
 
-export function discardDocumentDraftsAfterSignOut(ownerId: string) {
+function purgeDraftsByPrefix(prefix: string) {
   let failed = false;
-  for (const draftKey of documentDraftKeys(ownerId, true)) {
-    try { removeDocumentDraft(draftKey); } catch { failed = true; }
+  for (const key of persistentDraftKeys(prefix, true)) {
+    try { localStorage.removeItem(key); } catch { failed = true; }
   }
-  clearDocumentDraftMemory(ownerId);
+  clearMemoryByPrefix(prefix);
+  return failed;
+}
+
+export function purgeDocumentDrafts(ownerId: string, id: string) {
+  if (purgeDraftsByPrefix(`${documentDraftStoragePrefix(ownerId)}${id}/`)) {
+    throw new Error("Could not discard document drafts");
+  }
+}
+
+export function discardDocumentDraftsAfterSignOut(ownerId: string) {
+  const failed = purgeDraftsByPrefix(documentDraftStoragePrefix(ownerId));
   notifyDocumentSignOut(ownerId, true);
   if (failed) throw new Error("Could not discard document drafts");
 }

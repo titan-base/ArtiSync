@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
 import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftId, notifyDocumentSignOut } from "@/lib/document-draft-storage";
 
@@ -66,7 +67,7 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
       {returnPath && !signedOut && (
         <section aria-label="ログアウト前の下書き確認" className="mt-3 grid gap-2 rounded-md border p-3 text-sm">
           <p>このブラウザーに未保存の下書きがあります。</p>
-          <a href={returnPath} className="underline">編集に戻る</a>
+          <Link href={returnPath} className="underline">編集に戻る</Link>
           <button type="button" disabled={isSigningOut} onClick={() => void signOut(true)} className="text-left text-rose-700">
             下書きを破棄してログアウト
           </button>
