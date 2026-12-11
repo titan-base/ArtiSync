@@ -1,4 +1,5 @@
 import "server-only";
+import { APIError } from "better-auth/api";
 
 import { resolveLoginState } from "./application/auth/auth";
 import { auth, enabledProviders } from "./infrastructure/auth/auth";
@@ -25,9 +26,16 @@ export async function getLoginState(headers: Headers) {
 
 async function resolveRequestLogin(headers: Headers) {
   const session = await auth.api.getSession({ headers });
-  const state = await resolveLoginState({
-    hasSession: async () => Boolean(session),
-    hasPasskey: async () => (await auth.api.listPasskeys({ headers })).length > 0,
-  });
-  return { state, session };
+  try {
+    const state = await resolveLoginState({
+      hasSession: async () => Boolean(session),
+      hasPasskey: async () => (await auth.api.listPasskeys({ headers })).length > 0,
+    });
+    return { state, session };
+  } catch (error) {
+    if (error instanceof APIError && error.statusCode === 401) {
+      return { state: "signed-out" as const, session: null };
+    }
+    throw error;
+  }
 }

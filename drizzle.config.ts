@@ -1,6 +1,8 @@
 import { defineConfig } from "drizzle-kit";
 
-// ホストから実行するので .env を読み込む（${VAR} の展開は Docker Compose しか行わないため、ここでURLを組み立てる）
+const presetDatabaseUrl = process.env.DATABASE_URL;
+
+// ホストの .env にある未展開の変数は、接続情報から組み立て直す。
 try {
     process.loadEnvFile(".env");
 } catch {}
@@ -12,6 +14,8 @@ export default defineConfig({
     out: "./drizzle",
     dialect: "postgresql",
     dbCredentials: {
-        url: `postgresql://${encodeURIComponent(POSTGRES_USER!)}:${encodeURIComponent(POSTGRES_PASSWORD!)}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}`,
+        url: presetDatabaseUrl && !presetDatabaseUrl.includes("${")
+            ? presetDatabaseUrl
+            : `postgresql://${encodeURIComponent(POSTGRES_USER!)}:${encodeURIComponent(POSTGRES_PASSWORD!)}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}`,
     },
 });

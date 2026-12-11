@@ -1,8 +1,11 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { documentHistoryPageSize, maxDocumentBytes, type createDocumentService } from "../../application/documents/documents";
 
+const maxBodyBytes = 1024 * 1024;
+const oversizedBody = { error: "リクエスト本文は1 MiBまでです。" };
 const id = z.uuid();
 const title = z.string().trim().min(1).max(120).refine((value) => !value.includes("\u0000"));
 const nameInput = z.object({ name: title });
@@ -10,7 +13,7 @@ const folderInput = nameInput.extend({ parentId: id });
 const documentInput = z.object({ folderId: id, title });
 const saveInput = z.object({
   title,
-  body: z.string().refine((body) => !body.includes("\u0000") && new TextEncoder().encode(body).length <= maxDocumentBytes),
+  body: z.string().refine((body) => !body.includes("\u0000") && Buffer.byteLength(body, "utf8") <= maxDocumentBytes),
   baseRevision: z.number().int().positive().max(2147483647),
   requestId: id,
 });
@@ -33,6 +36,39 @@ export function createDocumentRoutes(
     if (!ownerId) return c.json({ error: "ログインが必要です。" }, 401);
     c.set("ownerId", ownerId);
     await next();
+  });
+
+  const authUrl = process.env.BETTER_AUTH_URL;
+  const authOrigin = authUrl ? new URL(authUrl).origin : undefined;
+  const limitBody = bodyLimit({
+    maxSize: maxBodyBytes,
+    onError: (c) => c.json(oversizedBody, 413),
+  });
+  routes.use("*", async (c, next) => {
+    const { method, url } = c.req;
+    const expectsJson = method === "POST" || method === "PUT" || method === "PATCH";
+    if (!expectsJson && method !== "DELETE") return next();
+    const origin = c.req.header("origin");
+    const secFetchSite = c.req.header("sec-fetch-site");
+    const forbidden = origin === undefined
+      ? secFetchSite !== undefined && secFetchSite !== "same-origin" && secFetchSite !== "none"
+      : origin !== (authOrigin ?? new URL(url).origin);
+    if (forbidden) {
+      return c.json({ error: "許可されていないオリジンです。" }, 403);
+    }
+    const mediaType = c.req.header("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (expectsJson && mediaType !== "application/json") {
+      return c.json({ error: "Content-Type に application/json を指定してください。" }, 415);
+    }
+    const length = c.req.header("content-length");
+    if (length !== undefined) {
+      if (!/^\d+$/.test(length) || Number(length) > maxBodyBytes) return c.json(oversizedBody, 413);
+      // Force bodyLimit to count the stream even if the declared length looks safe.
+      const headers = new Headers(c.req.raw.headers);
+      headers.delete("content-length");
+      c.req.raw = new Request(c.req.raw, { headers });
+    }
+    return limitBody(c, next);
   });
 
   return routes
@@ -103,6 +139,7 @@ export function createDocumentRoutes(
     .get("/:id/versions", zValidator("param", z.object({ id })),
       zValidator("query", z.object({ before: z.coerce.number().int().positive().max(2147483647).optional() })), async (c) => {
       const versions = await service.listVersions(c.get("ownerId"), c.req.valid("param").id, c.req.valid("query").before);
+      if (!versions) return c.notFound();
       const items = versions.slice(0, documentHistoryPageSize);
       return c.json({ items, lookahead: versions[documentHistoryPageSize] });
     })

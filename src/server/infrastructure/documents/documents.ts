@@ -19,13 +19,13 @@ async function lockPlacement(tx: Transaction, ownerId: string) {
 
 export const personalDocuments: PersonalDocumentRepository = {
   async list(ownerId: string) {
-    const [folders, entries] = await Promise.all([
-      db.select(folderFields).from(documentFolders).where(eq(folderOwner, ownerId))
-        .orderBy(asc(documentFolders.position), asc(documentFolders.name), asc(documentFolders.id)),
-      db.select(documentSummary).from(documents).where(and(eq(documentOwner, ownerId), isNull(deletedAt)))
-        .orderBy(asc(documents.position), asc(documents.title), asc(documents.id)),
-    ]);
-    return { folders, entries };
+    return db.transaction(async (tx) => {
+      const folders = await tx.select(folderFields).from(documentFolders).where(eq(folderOwner, ownerId))
+        .orderBy(asc(documentFolders.position), asc(documentFolders.name), asc(documentFolders.id));
+      const entries = await tx.select(documentSummary).from(documents).where(and(eq(documentOwner, ownerId), isNull(deletedAt)))
+        .orderBy(asc(documents.position), asc(documents.title), asc(documents.id));
+      return { folders, entries };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
   },
 
   async loadContents(ownerId: string, ids: string[]) {
@@ -34,8 +34,11 @@ export const personalDocuments: PersonalDocumentRepository = {
   },
 
   async createVault(ownerId: string, name: string) {
-    const [vault] = await db.insert(documentFolders).values({ ownerId, name }).returning(folderFields);
-    return vault;
+    return db.transaction(async (tx) => {
+      await lockPlacement(tx, ownerId);
+      const [vault] = await tx.insert(documentFolders).values({ ownerId, name }).returning(folderFields);
+      return vault;
+    });
   },
 
   async createFolder(ownerId: string, parentId: string, name: string) {
@@ -50,9 +53,12 @@ export const personalDocuments: PersonalDocumentRepository = {
   },
 
   async renameFolder(ownerId: string, id: string, name: string) {
-    const [folder] = await db.update(documentFolders).set({ name })
-      .where(and(eq(folderOwner, ownerId), eq(documentFolders.id, id))).returning(folderFields);
-    return folder ?? null;
+    return db.transaction(async (tx) => {
+      await lockPlacement(tx, ownerId);
+      const [folder] = await tx.update(documentFolders).set({ name })
+        .where(and(eq(folderOwner, ownerId), eq(documentFolders.id, id))).returning(folderFields);
+      return folder ?? null;
+    });
   },
 
   async deleteDocument(ownerId: string, id: string) {
@@ -70,16 +76,19 @@ export const personalDocuments: PersonalDocumentRepository = {
   },
 
   async listVersions(ownerId: string, id: string, before?: number) {
-    return db.select({
+    const versions = await db.select({
       revision: documentVersions.revision,
       message: documentVersions.message,
       title: documentVersions.title,
       createdAt: documentVersions.createdAt,
-    }).from(documentVersions)
-      .innerJoin(documents, eq(documentVersions.documentId, documents.id))
-      .where(and(eq(documentOwner, ownerId), eq(documents.id, id), isNull(deletedAt),
+    }).from(documents)
+      .leftJoin(documentVersions, and(eq(documentVersions.documentId, documents.id),
         before === undefined ? undefined : lt(documentVersions.revision, before)))
+      .where(and(eq(documentOwner, ownerId), eq(documents.id, id), isNull(deletedAt)))
       .orderBy(desc(documentVersions.revision)).limit(documentHistoryPageSize + 1);
+    if (!versions.length) return;
+    return versions.flatMap(({ revision, message, title, createdAt }) =>
+      revision === null || title === null || createdAt === null ? [] : [{ revision, message, title, createdAt }]);
   },
 
   async getVersion(ownerId: string, id: string, revision: number) {

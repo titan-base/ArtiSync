@@ -3,11 +3,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dev
+    command: ["sh", "-c", "npm run db:migrate && exec npm run dev"]
     ports:
       - "3000:3000"
     volumes:
       - ./src:/workspace/src
       - ./public:/workspace/public
+      - ./drizzle:/workspace/drizzle
     environment:
       DATABASE_URL: ${DATABASE_URL}
       # ブラウザで使う認証のオリジンと OAuth の認証情報。

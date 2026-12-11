@@ -20,7 +20,7 @@ export type DocumentEntry = DocumentContent & {
   position: number;
 };
 export type DocumentSummary = Omit<DocumentEntry, "body">;
-export type DocumentListing = DocumentSummary & { body?: string };
+export type DocumentListing = DocumentSummary & { body?: string; bodyRevision?: number };
 
 export type DocumentVersion = DocumentContent & {
   revision: number;
@@ -45,7 +45,7 @@ export interface PersonalDocumentRepository {
   renameFolder(ownerId: string, id: string, name: string): Promise<DocumentFolder | null>;
   deleteDocument(ownerId: string, id: string): Promise<boolean>;
   listDeleted(ownerId: string): Promise<Array<Pick<DocumentEntry, "id" | "title" | "folderId">>>;
-  listVersions(ownerId: string, id: string, before?: number): Promise<Array<Omit<DocumentVersionSummary, "createdAt"> & { createdAt: Date }>>;
+  listVersions(ownerId: string, id: string, before?: number): Promise<Array<Omit<DocumentVersionSummary, "createdAt"> & { createdAt: Date }> | undefined>;
   getVersion(ownerId: string, id: string, revision: number): Promise<DocumentContent | undefined>;
   transaction<T>(ownerId: string, work: (transaction: DocumentTransaction) => Promise<T>): Promise<T>;
 }
