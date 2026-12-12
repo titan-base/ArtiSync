@@ -4,17 +4,18 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { documentHistoryPageSize, maxDocumentBytes, type createDocumentService } from "../../application/documents/documents";
 
-const maxBodyBytes = 1024 * 1024;
-const oversizedBody = { error: "リクエスト本文は1 MiBまでです。" };
+const maxBodyBytes = 2 * 1024 * 1024;
+const oversizedBody = { error: "リクエスト本文は2 MiBまでです。" };
 const id = z.uuid();
 const title = z.string().trim().min(1).max(120).refine((value) => !value.includes("\u0000"));
 const nameInput = z.object({ name: title });
 const folderInput = nameInput.extend({ parentId: id });
 const documentInput = z.object({ folderId: id, title });
+const writableRevisionField = z.number().int().positive().max(2147483646);
 const saveInput = z.object({
   title,
   body: z.string().refine((body) => !body.includes("\u0000") && Buffer.byteLength(body, "utf8") <= maxDocumentBytes),
-  baseRevision: z.number().int().positive().max(2147483647),
+  baseRevision: writableRevisionField,
   requestId: id,
 });
 const revisionField = z.number().int().positive().max(2147483647);
@@ -22,7 +23,7 @@ const versionInput = z.object({
   revision: revisionField,
   message: z.string().trim().min(1).max(240).refine((value) => !value.includes("\u0000")),
 });
-const restoreInput = z.object({ revision: revisionField, source: revisionField });
+const restoreInput = z.object({ revision: writableRevisionField, source: revisionField });
 const placementInput = z.object({ parentId: id.nullable(), beforeId: id.optional() });
 
 export function createDocumentRoutes(

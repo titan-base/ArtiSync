@@ -2,12 +2,14 @@ import { defineConfig } from "drizzle-kit";
 
 const presetDatabaseUrl = process.env.DATABASE_URL;
 
-// ホストの .env にある未展開の変数は、接続情報から組み立て直す。
 try {
     process.loadEnvFile(".env");
 } catch {}
 
-const { POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT = "5432" } = process.env;
+const { DATABASE_URL, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT } = process.env;
+const port = POSTGRES_PORT || "5432";
+const envDatabaseUrl = DATABASE_URL && !DATABASE_URL.includes("${") && !DATABASE_URL.includes("@db:")
+    ? DATABASE_URL : undefined;
 
 export default defineConfig({
     schema: "./src/db/schema.ts",
@@ -16,6 +18,6 @@ export default defineConfig({
     dbCredentials: {
         url: presetDatabaseUrl && !presetDatabaseUrl.includes("${")
             ? presetDatabaseUrl
-            : `postgresql://${encodeURIComponent(POSTGRES_USER!)}:${encodeURIComponent(POSTGRES_PASSWORD!)}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}`,
+            : envDatabaseUrl ?? `postgresql://${encodeURIComponent(POSTGRES_USER!)}:${encodeURIComponent(POSTGRES_PASSWORD!)}@localhost:${port}/${encodeURIComponent(POSTGRES_DB!)}`,
     },
 });
