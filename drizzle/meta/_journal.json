@@ -29,6 +29,13 @@
       "when": 1795489134339,
       "tag": "0003_widen_passkey_counter",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796777755048,
+      "tag": "0004_personal_documents",
+      "breakpoints": true
     }
   ]
 }

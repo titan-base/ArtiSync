@@ -1,0 +1,272 @@
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+
+type MarkdownExtension = NonNullable<NonNullable<Parameters<typeof markdown>[0]>["extensions"]>;
+
+const inlineSyntax = [
+  { name: "ObsidianHighlight", delimiter: "==", marker: "=" },
+  { name: "ObsidianComment", delimiter: "%%", marker: "%" },
+  { name: "WikiLink", delimiter: "]]", marker: "[[" },
+  { name: "WikiEmbed", delimiter: "]]", marker: "![[" },
+] as const;
+
+export const obsidianMarkdown: MarkdownExtension = {
+  defineNodes: [...inlineSyntax.map(({ name }) => name), "ObsidianMark", "InlineMath"],
+  parseBlock: [{
+    name: "ObsidianTask",
+    after: "TaskList",
+    leaf(context, leaf) {
+      const marker = /^\[[^\]\r\n]\](?=[ \t]|$)/u.exec(leaf.content)?.[0];
+      if (!marker || context.parentType().name !== "ListItem") return null;
+      return {
+        nextLine: () => false,
+        finish(parser, block) {
+          parser.addLeafElement(block, parser.elt("Task", block.start, block.start + block.content.length, [
+            parser.elt("TaskMarker", block.start, block.start + marker.length),
+            ...parser.parser.parseInline(block.content.slice(marker.length), block.start + marker.length),
+          ]));
+          return true;
+        },
+      };
+    },
+  }],
+  parseInline: [{
+    name: "ObsidianMath",
+    before: "Emphasis",
+    parse(context, next, pos) {
+      if (next !== 36 || context.char(pos - 1) === 36 || context.char(pos + 1) === 36) return -1;
+      const match = /^\$([^\s$\n](?:\\.|[^$\n])*?)\$(?![$\d])/.exec(context.slice(pos, context.end));
+      if (!match || /\s$/.test(match[1])) return -1;
+      return context.addElement(context.elt("InlineMath", pos, pos + match[0].length));
+    },
+  }, {
+    name: "ObsidianInline",
+    before: "Link",
+    parse(context, next, pos) {
+      if (next !== 61 && next !== 37 && next !== 91 && next !== 33) return -1;
+      const opening = inlineSyntax.find(({ marker, delimiter }) => {
+        const prefix = marker.length === 1 ? delimiter : marker;
+        return context.slice(pos, pos + prefix.length) === prefix;
+      });
+      if (!opening) return -1;
+      const size = opening.marker.length === 1 ? opening.delimiter.length : opening.marker.length;
+      const remainder = context.slice(pos + size, context.end);
+      const close = remainder.indexOf(opening.delimiter);
+      if (close <= 0 || remainder.slice(0, close).includes("\n")) return -1;
+      const end = pos + size + close + opening.delimiter.length;
+      const alias = opening.name === "WikiLink" || opening.name === "WikiEmbed"
+        ? remainder.slice(0, close).indexOf("|") : -1;
+      const visibleFrom = alias >= 0 ? pos + size + alias + 1 : pos + size;
+      const marks = [
+        context.elt("ObsidianMark", pos, visibleFrom),
+        context.elt("ObsidianMark", end - opening.delimiter.length, end),
+      ];
+      return context.addElement(context.elt(opening.name, pos, end, opening.name === "ObsidianComment" ? [] : marks));
+    },
+  }],
+};
+
+const readingParser = markdown({ base: markdownLanguage, extensions: obsidianMarkdown, completeHTMLTags: false }).language.parser;
+
+export function splitWikiLabel(source: string) {
+  const [target, ...alias] = source.split(/\\?\|/);
+  return { target: target.trim(), alias: alias.join("|").trim() };
+}
+
+export const previewWikiEmbedPrefix = "artisync-embed:";
+
+export function withPreviewWikiLinks(body: string, includeEmbeds = false) {
+  const parts: string[] = [];
+  let previous = 0;
+  readingParser.parse(body).iterate({
+    enter({ name, from, to, node }) {
+      const embed = includeEmbeds && name === "WikiEmbed";
+      if (name !== "WikiLink" && !embed) return;
+      if (embed) {
+        if (node.parent?.name !== "Paragraph" || node.parent.parent?.name !== "Document") return;
+        const lineStart = body.lastIndexOf("\n", from - 1) + 1;
+        const lineEnd = body.indexOf("\n", to);
+        if (body.slice(lineStart, lineEnd === -1 ? body.length : lineEnd).trim() !== body.slice(from, to)) return;
+      }
+      const { target, alias } = splitWikiLabel(body.slice(from + (embed ? 3 : 2), to - 2));
+      if (!target) return;
+      const label = (alias || target).replace(/[\\[\]|*_`~]/g, "\\$&");
+      const encodedTarget = encodeURIComponent(target.trim()).replace(/\(/g, "%28").replace(/\)/g, "%29");
+      const link = `[${label}](${embed ? previewWikiEmbedPrefix : "artisync-wiki:"}${encodedTarget})`;
+      parts.push(body.slice(previous, from), embed ? `\n\n${link}\n\n` : link);
+      previous = to;
+      return false;
+    },
+  });
+  return parts.join("") + body.slice(previous);
+}
+
+function wikiTitle(title: string) {
+  return title.trim().normalize().toLowerCase();
+}
+
+export function normalizeWikiTitle(title: string) {
+  return wikiTitle(title).replace(/\.md$/, "");
+}
+
+export function matchWikiDocuments<T extends { title: string }>(entries: readonly T[], target: string): T[] {
+  const title = wikiTitle(target);
+  const exact = entries.filter((entry) => wikiTitle(entry.title) === title);
+  if (exact.length) return exact;
+  const fallback = normalizeWikiTitle(title);
+  return entries.filter((entry) => normalizeWikiTitle(entry.title) === fallback);
+}
+
+export function markdownLinkToWikiTarget(href: string) {
+  if (!href.startsWith("#") && (/^(?:[a-z][\w+.-]*:|\/)/i.test(href) || !/\.md(?:#|$)/i.test(href))) return;
+  try {
+    const [path, ...fragment] = href.split("#");
+    const title = decodeURIComponent(path).split("/").at(-1) ?? "";
+    return [title, ...fragment.map(decodeURIComponent)].join("#") || undefined;
+  } catch {
+    return;
+  }
+}
+
+export function markdownFrontMatter(body: string) {
+  return /^---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?=\r?\n|$)/.exec(body);
+}
+
+function markdownLinkUrl(source: string) {
+  return source.replace(/^<([^<>]*)>$/, "$1");
+}
+
+type ReadingTree = ReturnType<typeof readingParser.parse>;
+type ReadingNode = ReadingTree["topNode"];
+
+function normalizeLinkLabel(label: string) {
+  return label.trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+function markdownLinkResolver(body: string, tree: ReadingTree) {
+  const references = new Map<string, string>();
+  tree.iterate({ enter({ name, node }) {
+    if (name !== "LinkReference") return;
+    const label = node.getChild("LinkLabel");
+    const url = node.getChild("URL");
+    if (label && url) {
+      const key = normalizeLinkLabel(body.slice(label.from + 1, label.to - 1));
+      if (!references.has(key)) references.set(key, markdownLinkUrl(body.slice(url.from, url.to)));
+    }
+    return false;
+  } });
+
+  return (node: ReadingNode) => {
+    const url = node.getChild("URL");
+    if (url) return markdownLinkUrl(body.slice(url.from, url.to));
+    if (node.name !== "Link" || body[node.to - 1] !== "]") return;
+    const label = node.getChild("LinkLabel");
+    const text = label && label.to - label.from > 2
+      ? body.slice(label.from + 1, label.to - 1)
+      : body.slice(node.from + 1, (label?.from ?? node.to) - 1);
+    return references.get(normalizeLinkLabel(text));
+  };
+}
+
+export function wikiLinkTargets(source: string) {
+  const body = source.slice(markdownFrontMatter(source)?.[0].length ?? 0);
+  const targets = new Set<string>();
+  const tree = readingParser.parse(body);
+  const resolveLink = markdownLinkResolver(body, tree);
+  tree.iterate({
+    enter({ name, from, to, node }) {
+      if (name === "Link") {
+        const url = resolveLink(node);
+        const target = url && markdownLinkToWikiTarget(url);
+        const title = target && wikiTitle(target.split("#", 1)[0]);
+        if (title) targets.add(title);
+        return;
+      }
+      if (name !== "WikiLink" && name !== "WikiEmbed") return;
+      const { target: path } = splitWikiLabel(body.slice(from + (name === "WikiEmbed" ? 3 : 2), to - 2));
+      const [target] = path.split("#", 1);
+      const title = wikiTitle(target);
+      if (title) targets.add(title);
+      return false;
+    },
+  });
+  return targets;
+}
+
+export function wikiEmbedTitles(source: string) {
+  const body = source.slice(markdownFrontMatter(source)?.[0].length ?? 0);
+  const titles = new Set<string>();
+  readingParser.parse(body).iterate({
+    enter({ name, from, to }) {
+      if (name !== "WikiEmbed") return;
+      const { target } = splitWikiLabel(body.slice(from + 3, to - 2));
+      const title = wikiTitle(target.split("#", 1)[0]);
+      if (title) titles.add(title);
+      return false;
+    },
+  });
+  return titles;
+}
+
+export function documentOutgoingLinks(source: string) {
+  const body = source.slice(markdownFrontMatter(source)?.[0].length ?? 0);
+  const wiki = new Map<string, string>();
+  const external = new Set<string>();
+  const tree = readingParser.parse(body);
+  const resolveLink = markdownLinkResolver(body, tree);
+  tree.iterate({
+    enter({ name, from, to, node }) {
+      if (name === "WikiLink" || name === "WikiEmbed") {
+        const { target, alias } = splitWikiLabel(body.slice(from + (name === "WikiLink" ? 2 : 3), to - 2));
+        if (target && !wiki.has(target)) wiki.set(target, alias || target);
+        return false;
+      }
+      if (name === "Link" || name === "Autolink") {
+        const value = resolveLink(node);
+        if (!value) return;
+        if (/^https?:\/\//i.test(value)) {
+          external.add(value);
+        } else {
+          const target = markdownLinkToWikiTarget(value);
+          if (target && !wiki.has(target)) wiki.set(target, target);
+        }
+      }
+    },
+  });
+  return { wiki, external };
+}
+
+export function unlinkedMentionFinder(body: string) {
+  const start = markdownFrontMatter(body)?.[0].length ?? 0;
+  const excluded: [number, number][] = [];
+  readingParser.parse(body.slice(start)).iterate({ enter({ name, from, to }) {
+    if (["WikiLink", "WikiEmbed", "Link", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "ObsidianComment"].includes(name)) {
+      excluded.push([start + from, start + to]);
+      return false;
+    }
+  } });
+  return (title: string) => {
+    if (!title || /[\[\]|#\n]/.test(title)) return;
+    const boundary = /^[A-Za-z0-9_-]+$/.test(title);
+    for (let from = body.indexOf(title, start); from >= 0; from = body.indexOf(title, from + title.length)) {
+      const to = from + title.length;
+      if (excluded.some(([begin, end]) => begin < to && end > from)) continue;
+      if (boundary && /[A-Za-z0-9_-]/.test((body[from - 1] ?? "") + (body[to] ?? ""))) continue;
+      if (body[from - 1] === "\\") continue;
+      return { from, to };
+    }
+  };
+}
+
+export function withoutMarkdownComments(body: string) {
+  let result = "";
+  let previous = 0;
+  readingParser.parse(body).iterate({
+    enter({ name, from, to }) {
+      if (name !== "ObsidianComment") return;
+      result += body.slice(previous, from);
+      previous = to;
+      return false;
+    },
+  });
+  return result + body.slice(previous);
+}

@@ -1,0 +1,524 @@
+"use client";
+
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { DocumentLink as Link } from "./document-link";
+import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
+import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds } from "../navigation/document-navigation";
+import { requestDocuments } from "../api/documents-api";
+import { needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
+import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
+import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/obsidian-markdown";
+import { useDocumentDrafts } from "../hooks/use-document-drafts";
+import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
+import { DocumentPane } from "./document-pane";
+import { DocumentHistory } from "./document-history";
+import { DocumentRecovery } from "./document-recovery";
+import { DocumentPlacementForm, type PlacementTarget } from "./document-placement-form";
+import { DocumentBacklinks } from "./document-backlinks";
+import { DocumentSidePanel, type SideView } from "./document-side-panel";
+import { DocumentOutgoingLinks, DocumentVaultMetadata } from "./document-metadata-panel";
+import { DocumentPdfPanel } from "./document-pdf-panel";
+import { MarkdownProperties } from "./markdown-properties";
+import { DocumentTabs } from "./document-tabs";
+import { MarkdownNavigation } from "./markdown-navigation";
+import { DocumentTrash } from "./document-trash";
+import { DocumentWorkspace } from "./document-workspace";
+import { NameForm } from "./name-form";
+import { VaultPicker } from "./vault-picker";
+import { WorkspaceHeader } from "./workspace-header";
+
+const formLabels = {
+  vault: "新規保管庫の名前",
+  folder: "新規フォルダ名",
+  document: "新規文書のタイトル",
+  rename: "フォルダ名を変更",
+};
+
+function useWorkspaceEntries(entries: readonly DocumentListing[], folders: readonly DocumentFolder[], vaultId?: string) {
+  return useMemo(() => {
+    const vaultFolderIds = getVaultFolderIds(folders, vaultId ?? null);
+    return {
+      visibleEntries: entries.filter((item) => item.folderId ? vaultFolderIds.has(item.folderId) : !vaultId)
+        .sort((a, b) => a.position - b.position),
+      workspaceFolders: folders.filter((item) => vaultFolderIds.has(item.id)),
+    };
+  }, [entries, folders, vaultId]);
+}
+
+export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
+  ownerId: string;
+  initialFolders: DocumentFolder[];
+  initialEntries: DocumentSummary[];
+}) {
+  const params = useSearchParams();
+  const [folders, setFolders] = useState(initialFolders);
+  const [entries, setEntries] = useState<DocumentListing[]>(initialEntries);
+  const applyList = useCallback((nextFolders: DocumentFolder[], nextEntries: DocumentSummary[], loaded?: DocumentEntry) => {
+    setFolders(nextFolders);
+    setEntries((previous) => mergeDocumentList(previous, nextEntries).map((item) =>
+      loaded?.id === item.id && loaded.revision >= item.revision
+        ? { ...loaded, bodyRevision: loaded.revision, folderId: item.folderId, position: item.position } : item));
+  }, []);
+  const refreshList = useDocumentListSync(applyList);
+  const [placementTarget, setPlacementTarget] = useState<PlacementTarget>();
+  const moving = useRef(false);
+  const [bodySearchVault, setBodySearchVault] = useState<string>();
+  const [openForm, setOpenForm] = useState<{ kind: keyof typeof formLabels; location: string; target?: DocumentFolder }>();
+  const [deletingId, setDeletingId] = useState<string>();
+  const [actionError, setActionError] = useState("");
+  const [renameRequest, setRenameRequest] = useState<{ id: string; version: number }>();
+  const [rightId, setRightId] = useState<string>();
+  const [sideOpen, setSideOpen] = useState<boolean>();
+  const [sideView, setSideView] = useState<SideView>("outline");
+  const [sideDocumentId, setSideDocumentId] = useState<string>();
+  const [pinnedTabs, setPinnedTabs] = useState<string[]>([]);
+  const [outlineJump, setOutlineJump] = useState<{ id: string; position: number }>();
+  const [tabs, setTabs] = useState<{ activeId?: string; ids: string[] }>({ ids: [] });
+  const historyPanelId = useId();
+  const [wikiAnchor, setWikiAnchor] = useState<{ id: string; name: string }>();
+  const [remoteReplacement, setRemoteReplacement] = useState<Record<string, number>>({});
+
+  const folderParam = params.get("folder");
+  const documentParam = params.get("document");
+  const entry = entries.find((item) => item.id === documentParam);
+  if (tabs.activeId !== entry?.id) {
+    setTabs({ activeId: entry?.id, ids: entry && !tabs.ids.includes(entry.id) ? [...tabs.ids, entry.id] : tabs.ids });
+  }
+  const folderId = entry ? entry.folderId : folderParam === "root" ? null : folderParam;
+  const folder = folders.find((item) => item.id === folderId);
+  const isVault = folderParam === null && documentParam === null;
+  const isMissing = documentParam !== null ? !entry : folderId !== null && !folder;
+  const trail = getFolderTrail(folders, folderId);
+  const vault = trail[0];
+  const vaults = folders.filter((item) => item.parentId === null);
+  const { visibleEntries, workspaceFolders } = useWorkspaceEntries(entries, folders, vault?.id);
+  const rightEntry = entry ? visibleEntries.find((item) => item.id === rightId && item.id !== entry.id) : undefined;
+  const sideEntry = rightEntry && sideDocumentId === rightEntry.id ? rightEntry : entry;
+  const openTabs = tabs.ids.flatMap((id) => {
+    const document = visibleEntries.find((item) => item.id === id);
+    return document ? [document] : [];
+  });
+  const formKey = `${folderParam}/${documentParam}`;
+  const form = openForm?.location === formKey ? openForm.kind : undefined;
+
+  function setForm(kind?: keyof typeof formLabels, target?: DocumentFolder) {
+    setOpenForm(kind ? { kind, location: formKey, target } : undefined);
+  }
+
+  function closeTab(id: string) {
+    setTabs((previous) => ({ ...previous, ids: previous.ids.filter((item) => item !== id) }));
+    setPinnedTabs((previous) => previous.filter((item) => item !== id));
+    if (entry?.id !== id) return;
+    const index = openTabs.findIndex((item) => item.id === id);
+    const next = openTabs[index + 1] ?? openTabs[index - 1];
+    window.history.pushState(null, "", next ? entryPath(next.id) : folderPath(folderId));
+  }
+
+  function moveTab(id: string, direction: -1 | 1) {
+    const current = openTabs.findIndex((item) => item.id === id);
+    const neighbor = openTabs[current + direction];
+    if (!neighbor || current < 0) return;
+    setTabs((previous) => ({
+      ...previous,
+      ids: previous.ids.map((item) => item === id ? neighbor.id : item === neighbor.id ? id : item),
+    }));
+  }
+
+  function updateEntry(updated: DocumentEntry) {
+    setEntries((previous) => previous.map((item) => item.id === updated.id && updated.revision >= item.revision
+      ? { ...updated, bodyRevision: updated.revision, folderId: item.folderId, position: item.position } : item));
+  }
+
+  async function place(kind: PlacementTarget["kind"], id: string, placement: DocumentPlacement) {
+    if (moving.current) throw new Error("別の移動が処理中です。");
+    moving.current = true;
+    setActionError("");
+    try {
+      const { data, status } = await requestDocuments(`/placement/${kind}/${id}`, { method: "PATCH", body: JSON.stringify(placement) });
+      if (status === 409) throw new Error(data.error);
+      const positions = new Map<string, DocumentPosition>((data as DocumentPosition[]).map((item) => [item.id, item]));
+      if (kind === "folders") {
+        setFolders((previous) => previous.map((item) => {
+          const change = positions.get(item.id);
+          return change ? { ...item, parentId: change.parentId, position: change.position } : item;
+        }).sort((a, b) => a.position - b.position));
+      } else {
+        setEntries((previous) => previous.map((item) => {
+          const change = positions.get(item.id);
+          return change ? { ...item, folderId: change.parentId, position: change.position } : item;
+        }).sort((a, b) => a.position - b.position));
+      }
+    } finally {
+      moving.current = false;
+    }
+  }
+
+  const documentKey = entries.map((item) => item.id).sort().join(",");
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry, entries);
+  const workspaceId = vault?.id ?? "root";
+  if (bodySearchVault !== undefined && bodySearchVault !== workspaceId) setBodySearchVault(undefined);
+  const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
+  const vaultPanel = sideView === "tags" || sideView === "properties";
+  const needsWorkspaceBodies = bodySearchVault === workspaceId || (sideOpen !== false && (sideView === "backlinks" || vaultPanel) && Boolean(sideEntry));
+  const embedTitles = new Set(openDocuments.flatMap((item) => {
+    const body = drafts[item.id]?.body ?? item.body;
+    return body?.includes("![[") ? [...wikiEmbedTitles(body)] : [];
+  }));
+  const pdfBody = sideView === "pdf" && sideEntry && !needsDocumentBody(sideEntry) ? sideEntry.body : undefined;
+  const pdfEmbedTitles = pdfBody?.includes("![[") ? wikiEmbedTitles(pdfBody) : new Set<string>();
+  const pdfEmbedEntries = [...new Set([...pdfEmbedTitles].flatMap((title) => matchWikiDocuments(visibleEntries, title)))];
+  const pdfEmbedDocuments = pdfEmbedEntries.flatMap((item) =>
+    item.body === undefined || needsDocumentBody(item) ? [] : [{ id: item.id, title: item.title, body: item.body }]);
+  const pdfEmbedRevisionKey = pdfEmbedEntries.map(({ id, revision, bodyRevision }) => `${id}:${bodyRevision ?? revision}`).sort().join(",");
+  const pdfEmbedsLoading = pdfEmbedDocuments.length !== pdfEmbedEntries.length;
+  const embedDocuments = useMemo(() => visibleEntries.map((item) => {
+    const draft = drafts[item.id];
+    return { ...item, title: draft?.title ?? item.title, body: draft?.body ?? item.body };
+  }), [visibleEntries, drafts]);
+  const openIds = isVault || isMissing ? [] : [...new Set([
+    ...openDocuments.map((item) => item.id),
+    ...[...embedTitles].flatMap((title) => matchWikiDocuments(embedDocuments, title)).map((item) => item.id),
+    ...pdfEmbedEntries.map((item) => item.id),
+  ])];
+  const openKey = openIds.join(",");
+  const draftKey = Object.keys(drafts).sort().join(",");
+  const missingWorkspace = needsWorkspaceBodies && visibleEntries.some(needsDocumentBody);
+  function applyBodies(loaded: DocumentEntry[]) {
+    const byId = new Map(loaded.map((item) => [item.id, item]));
+    function replacementFor(item: DocumentListing) {
+      const latest = byId.get(item.id);
+      return latest && needsDocumentBody(item) && latest.revision >= item.revision ? latest : undefined;
+    }
+
+    const replacedIds = entries.flatMap((item) => {
+      const latest = replacementFor(item);
+      return item.body !== undefined && latest && latest.body !== item.body ? [item.id] : [];
+    });
+    if (replacedIds.length) markRemoteReplacement(...replacedIds);
+    setEntries((previous) => previous.map((item) => {
+      const latest = replacementFor(item);
+      return latest
+        ? { ...latest, bodyRevision: latest.revision, folderId: item.folderId, position: item.position } : item;
+    }));
+  }
+
+  const openLoad = useDocumentContents(openKey, entries, applyBodies);
+  const workspaceLoad = useDocumentContents(
+    !isVault && !isMissing && needsWorkspaceBodies
+      ? visibleEntries.filter((item) => !openIds.includes(item.id)).map((item) => item.id).join(",") : "",
+    entries, applyBodies,
+  );
+  const searchError = openLoad.error ?? workspaceLoad.error;
+  const savedSideEntry = sideEntry?.body === undefined ? undefined : {
+    ...sideEntry, body: sideEntry.body, revision: sideEntry.bodyRevision ?? sideEntry.revision,
+  };
+  const sideBody = sideEntry ? drafts[sideEntry.id]?.body ?? sideEntry.body : undefined;
+  const sideTitle = sideEntry ? drafts[sideEntry.id]?.title ?? sideEntry.title : "";
+
+  useEffect(() => {
+    if (needsWorkspaceBodies && !isVault && !isMissing) return;
+    const keep = new Set([...openKey.split(","), ...draftKey.split(",")]);
+    let canceled = false;
+    queueMicrotask(() => {
+      if (canceled) return;
+      setEntries((previous) => {
+        if (!previous.some((item) => item.body !== undefined && !keep.has(item.id))) return previous;
+        return previous.map((item) => item.body === undefined || keep.has(item.id) ? item : {
+          id: item.id, title: item.title, folderId: item.folderId, revision: item.revision, position: item.position,
+        });
+      });
+    });
+    return () => { canceled = true; };
+  }, [openKey, draftKey, needsWorkspaceBodies, isVault, isMissing]);
+
+  async function refreshDocument(id: string) {
+    const latest = await refreshList(id);
+    if (!latest) throw new Error("文書が見つかりません。");
+    markRemoteReplacement(id);
+  }
+
+  function openWiki(target: string, source: DocumentEntry, onRight: boolean) {
+    const [name, ...fragment] = target.split("#");
+    if (!name.trim() && fragment.length) {
+      const anchor = findMarkdownAnchor(drafts[source.id]?.body ?? source.body, fragment.join("#").trim());
+      if (!anchor) return false;
+      setOutlineJump({ id: source.id, position: anchor.from });
+      return true;
+    }
+    const matching = matchWikiDocuments(embedDocuments, name);
+    if (matching.length !== 1) return false;
+    const match = matching[0];
+    const anchor = fragment.join("#").trim();
+    setWikiAnchor(anchor ? { id: match.id, name: anchor } : undefined);
+    if (onRight && match.id !== entry?.id) setRightId(match.id);
+    else if (match.id !== entry?.id) window.history.pushState(null, "", entryPath(match.id));
+    return true;
+  }
+
+  function renderPane(target: DocumentListing, onClose?: () => void) {
+    if (target.body === undefined) return <div className="min-w-0 p-5">
+      <p role="status">{openLoad.error ?? "文書を読み込み中…"}</p>
+      {openLoad.error && <button type="button" className="mt-2 underline" onClick={openLoad.retry}>再試行</button>}
+    </div>;
+    const loadedTarget = { ...target, body: target.body, revision: target.bodyRevision ?? target.revision };
+    return <DocumentPane key={target.id} entry={loadedTarget} draft={drafts[target.id]} conflict={conflicts[target.id]} error={errors[target.id]}
+      saving={savingIds.has(target.id)} deleting={deletingId === target.id}
+      recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
+        <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
+          onRecover={(record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
+      ) : undefined}
+      renameRequest={renameRequest?.id === target.id ? renameRequest.version : undefined}
+      embedDocuments={embedDocuments}
+      headingJump={outlineJump?.id === target.id ? outlineJump : undefined}
+      onRename={() => renameDocument(target)}
+      anchor={wikiAnchor?.id === target.id ? wikiAnchor : undefined}
+      onAnchorConsumed={(anchor) => setWikiAnchor((previous) => previous === anchor ? undefined : previous)}
+      replacement={remoteReplacement[target.id]}
+      onOpenWiki={(link) => openWiki(link, loadedTarget, Boolean(onClose))}
+      onChange={(value) => change(loadedTarget, value)} onResume={resume} onAcceptRemote={(remote) => {
+        markRemoteReplacement(remote.id);
+        acceptRemote(remote);
+      }} onSave={() => save(target.id)}
+      onDelete={() => deleteDocument(target)} onClose={onClose} />;
+  }
+
+  function markRemoteReplacement(...ids: string[]) {
+    setRemoteReplacement((previous) => {
+      const next = { ...previous };
+      for (const id of ids) next[id] = (next[id] ?? 0) + 1;
+      return next;
+    });
+  }
+
+  function openRight(target: DocumentSummary) {
+    if (!entry) {
+      window.history.pushState(null, "", entryPath(target.id));
+      return;
+    }
+    setRightId(target.id);
+  }
+
+  function renameFolder(target: DocumentFolder) {
+    setForm("rename", target);
+  }
+
+  function renameDocument(target: DocumentSummary) {
+    setRenameRequest((previous) => ({ id: target.id, version: (previous?.version ?? 0) + 1 }));
+    if (documentParam !== target.id && rightEntry?.id !== target.id) window.history.pushState(null, "", entryPath(target.id));
+  }
+
+  async function deleteFolder(target: DocumentFolder) {
+    if (deletingId || !window.confirm(`フォルダ「${target.name}」を削除しますか？`)) return;
+    setDeletingId(target.id);
+    setActionError("");
+    try {
+      const { status, data } = await requestDocuments(`/folders/${target.id}`, { method: "DELETE" });
+      if (status === 409) {
+        setActionError(data.error);
+        return;
+      }
+      if (new URLSearchParams(window.location.search).get("folder") === target.id) {
+        window.history.replaceState(null, "", target.parentId ? folderPath(target.parentId) : documentsPath);
+      }
+      setFolders((previous) => previous.filter((item) => item.id !== target.id));
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : "フォルダを削除できませんでした。");
+    } finally {
+      setDeletingId(undefined);
+    }
+  }
+
+  async function deleteDocument(target: DocumentSummary) {
+    if (deletingId || savingIds.has(target.id)) return;
+    const note = drafts[target.id] ? "未保存の変更は破棄されます。" : "";
+    if (!window.confirm(`「${target.title}」を削除済み文書へ移しますか？${note}`)) return;
+    setDeletingId(target.id);
+    setActionError("");
+    try {
+      await requestDocuments(`/${target.id}`, { method: "DELETE" });
+      if (new URLSearchParams(window.location.search).get("document") === target.id) {
+        window.history.replaceState(null, "", rightEntry ? entryPath(rightEntry.id) : folderPath(target.folderId));
+      }
+      setRightId((previous) => previous === target.id || previous === rightEntry?.id && entry?.id === target.id ? undefined : previous);
+      purgeDrafts(target.id);
+      setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => id !== target.id) }));
+      setPinnedTabs((previous) => previous.filter((id) => id !== target.id));
+      setWikiAnchor((previous) => previous?.id === target.id ? undefined : previous);
+      setEntries((previous) => previous.filter((item) => item.id !== target.id));
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : "文書を削除できませんでした。");
+    } finally {
+      setDeletingId(undefined);
+    }
+  }
+
+  async function submitName(name: string) {
+    if (form === "vault") {
+      const { data } = await requestDocuments("/vaults", { method: "POST", body: JSON.stringify({ name }) });
+      setFolders((previous) => [...previous, data]);
+      return;
+    }
+    if (form === "document") {
+      if (!folderId) throw new Error("文書を作る保管庫を開いてください。");
+      const { data } = await requestDocuments("", { method: "POST", body: JSON.stringify({ folderId, title: name }) });
+      const created: DocumentEntry = data;
+      setEntries((previous) => [...previous, created]);
+      window.history.pushState(null, "", entryPath(created.id));
+      return;
+    }
+    if (form === "rename" && openForm?.target) {
+      const id = openForm.target.id;
+      const { data } = await requestDocuments(`/folders/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+      setFolders((previous) => previous.map((item) => item.id === id ? data : item));
+      return;
+    }
+    if (form === "folder") {
+      if (!folderId) throw new Error("フォルダを作る保管庫を開いてください。");
+      const { data } = await requestDocuments("/folders", { method: "POST", body: JSON.stringify({ parentId: folderId, name }) });
+      setFolders((previous) => [...previous, data]);
+    }
+  }
+
+  if (sessionExpired) return <main className="p-6"><a href="/login" className="underline">ログイン画面へ</a></main>;
+
+  return (
+    <main className={`bg-slate-50 text-slate-900 ${isVault || isMissing ? "min-h-screen" : "flex h-dvh flex-col overflow-hidden"}`}>
+      <WorkspaceHeader trail={!isVault && !isMissing ? trail : undefined} title={entry?.title} />
+      {recoveryError && <p role="alert" className="px-4 py-1 text-xs text-amber-900">端末の下書き保存に失敗しました。タブを閉じたり再読み込みしたりする前に、自動保存の状態を確認してください。</p>}
+      {actionError && <p role="alert" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-rose-700">{actionError}</p>}
+      {placementTarget && <div className="mx-auto max-w-lg px-4 pt-4">
+        <DocumentPlacementForm key={placementTarget.item.id} target={placementTarget} folders={folders} entries={entries}
+          onSubmit={(placement) => place(placementTarget.kind, placementTarget.item.id, placement)}
+          onClose={() => setPlacementTarget(undefined)} />
+      </div>}
+      {form && !isMissing && (
+        <div className="mx-auto max-w-lg px-4 pt-4">
+          <NameForm key={`${formKey}/${form}/${openForm?.target?.id ?? ""}`} label={formLabels[form]} initialName={openForm?.target?.name}
+            onSubmit={submitName} onClose={() => setForm(undefined)} />
+        </div>
+      )}
+      {isVault ? (
+        <VaultPicker folders={vaults}
+          onCreate={() => setForm("vault")} onRename={renameFolder} onDelete={deleteFolder}>
+          <DocumentTrash vaults={vaults} onRestore={(restored, vault) => {
+            if (vault) setFolders((previous) => previous.some((item) => item.id === vault.id)
+              ? previous.map((item) => item.id === vault.id ? vault : item)
+              : [...previous, vault]);
+            setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored]);
+          }} />
+        </VaultPicker>
+      ) : isMissing ? (
+        <div className="mx-auto max-w-lg p-6">
+          <h1 className="text-xl font-semibold">フォルダまたは文書を開けませんでした</h1>
+          <Link href={documentsPath} className="mt-4 inline-block text-violet-700 underline">保管庫へ戻る</Link>
+        </div>
+      ) : (
+        <DocumentWorkspace key={vault?.id ?? "root"} vault={vault}
+          onBodySearch={(active) => {
+            if (active && bodySearchVault !== workspaceId) void refreshList().catch(() => undefined);
+            setBodySearchVault(active ? workspaceId : undefined);
+          }}
+          searchStatus={missingWorkspace && bodySearchVault === workspaceId ? searchError ?? "本文を読み込み中…" : undefined}
+          onRetrySearch={searchError ? () => { openLoad.retry(); workspaceLoad.retry(); } : undefined}
+          folders={workspaceFolders}
+          entries={visibleEntries}
+          folderId={folderId} documentId={entry?.id}
+          rightDocumentId={rightEntry?.id} rightPane={rightEntry && renderPane(rightEntry, () => {
+            if (sideDocumentId === rightEntry.id) setSideDocumentId(undefined);
+            setRightId(undefined);
+          })}
+          tabs={entry && <DocumentTabs entries={openTabs} activeId={entry.id} onClose={closeTab}
+            pinned={pinnedTabs} onMove={moveTab}
+            onPin={(id) => setPinnedTabs((previous) => previous.includes(id)
+              ? previous.filter((item) => item !== id) : [...previous, id])}
+            onCreate={folderId ? () => setForm("document") : undefined}
+            onCloseAll={() => {
+              const closing = openTabs.filter((item) => !pinnedTabs.includes(item.id));
+              setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => !closing.some((item) => item.id === id)) }));
+              if (pinnedTabs.includes(entry.id)) return;
+              setRightId(undefined);
+              setSideDocumentId(undefined);
+              const next = openTabs.find((item) => pinnedTabs.includes(item.id));
+              window.history.pushState(null, "", next ? entryPath(next.id) : folderPath(folderId));
+            }} />}
+          sideControls={sideEntry && <>
+            <button type="button" className="ml-auto hidden rounded px-2 py-1 hover:bg-slate-200 lg:block"
+              aria-expanded={sideOpen !== false} aria-controls={historyPanelId}
+              onClick={() => setSideOpen(sideOpen === false)}>右パネル ▥</button>
+            <button type="button" className="ml-auto rounded px-2 py-1 hover:bg-slate-200 lg:hidden"
+              aria-expanded={sideOpen === true} aria-controls={historyPanelId}
+              onClick={() => setSideOpen(sideOpen !== true)}>右パネル</button>
+          </>}
+          sidePanel={sideOpen !== false && sideEntry && (
+            <DocumentSidePanel id={historyPanelId} title={vaultPanel ? vault?.name ?? "保管庫" : sideTitle}
+              desktopOnly={sideOpen === undefined} onClose={() => setSideOpen(false)}
+              view={sideView} onViewChange={setSideView}
+              documentOptions={!vaultPanel && entry && rightEntry ? [entry, rightEntry] : undefined}
+              documentId={sideEntry.id} onDocumentChange={setSideDocumentId}>
+              {sideView === "outline" && sideEntry.body !== undefined && <MarkdownNavigation body={drafts[sideEntry.id]?.body ?? sideEntry.body} mode="outline"
+                onJump={(position) => setOutlineJump({ id: sideEntry.id, position })} />}
+              {sideView === "backlinks" && !missingWorkspace && <DocumentBacklinks current={sideEntry}
+                entries={visibleEntries.map((item) => ({ ...item, ...drafts[item.id] }))} />}
+              {sideView === "outgoing" && sideBody !== undefined && <DocumentOutgoingLinks key={sideEntry.id}
+                id={sideEntry.id} body={sideBody} entries={embedDocuments}
+                onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sideEntry.id === rightEntry?.id)}
+                onChange={deletingId === sideEntry.id ? undefined : (body) => {
+                  if (savedSideEntry) change(savedSideEntry, { title: sideTitle, body });
+                }} />}
+              {(sideView === "tags" || sideView === "properties") && <DocumentVaultMetadata key={sideView} mode={sideView}
+                entries={visibleEntries.map((item) => ({ ...item, ...drafts[item.id] }))} />}
+              {sideView === "fileProperties" && sideBody !== undefined && <MarkdownProperties key={sideEntry.id}
+                source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={deletingId === sideEntry.id ? undefined : (source) => {
+                  if (!savedSideEntry) return;
+                  const metadata = markdownFrontMatter(sideBody);
+                  const block = source ? `---\n${source}\n---` : "---\n---";
+                  const body = metadata ? block + sideBody.slice(metadata[0].length) : `${block}\n\n${sideBody}`;
+                  change(savedSideEntry, { title: sideTitle, body });
+                }} />}
+              {sideView === "pdf" && <>
+                {drafts[sideEntry.id] && <p role="status" className="mb-2 text-sm text-slate-600">保存済みの内容を PDF に出力します。</p>}
+                {pdfBody === undefined || pdfEmbedsLoading ? <p role="status">
+                  {openLoad.error ?? (pdfBody === undefined ? "文書を読み込み中…" : "埋め込み文書を読み込み中…")}
+                  {openLoad.error && <button type="button" className="ml-2 underline" onClick={openLoad.retry}>再試行</button>}
+                </p> : <DocumentPdfPanel key={sideEntry.id} id={sideEntry.id} title={sideEntry.title} body={pdfBody}
+                  embedDocuments={pdfEmbedDocuments} embedRevisionKey={pdfEmbedRevisionKey} />}
+              </>}
+              {sideView === "history" && savedSideEntry && <DocumentHistory key={sideEntry.id}
+                entry={savedSideEntry} draft={drafts[sideEntry.id]}
+                onRefreshDocument={() => refreshDocument(sideEntry.id)}
+                onRestore={(restored) => {
+                  markRemoteReplacement(restored.id);
+                  updateEntry(restored);
+                }} />}
+              {((sideView !== "pdf" && sideEntry.body === undefined) || (sideView === "backlinks" || vaultPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
+                {searchError && <button type="button" className="ml-2 underline" onClick={() => { openLoad.retry(); workspaceLoad.retry(); }}>再試行</button>}
+              </p>}
+            </DocumentSidePanel>
+          )}
+          onOpenRight={openRight}
+          onCreate={setForm} onRename={renameFolder} onDelete={deleteFolder}
+          onRenameDocument={renameDocument} onDeleteDocument={deleteDocument} onPlace={setPlacementTarget}
+          onDropPlacement={(kind, id, placement) => {
+            void place(kind, id, placement).catch((failure: unknown) => {
+              setActionError(failure instanceof Error ? failure.message : "移動できませんでした。");
+            });
+          }}>
+          {entry ? (
+            renderPane(entry)
+          ) : (
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="break-all text-2xl font-semibold">{folder?.name ?? "未分類の文書"}</h1>
+              </div>
+              {folder && <div className="mt-8 rounded-xl border border-dashed border-slate-200 p-6 text-center">
+                <p className="mb-4 text-slate-700">ツリーから文書を選ぶか、このフォルダに新規文書を作成できます。</p>
+                <button onClick={() => setForm("document")} className="rounded-lg bg-violet-700 px-4 py-2 font-semibold text-white">＋ 新規文書</button>
+              </div>}
+            </div>
+          )}
+        </DocumentWorkspace>
+      )}
+    </main>
+  );
+}

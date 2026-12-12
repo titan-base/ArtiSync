@@ -1,15 +1,33 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
+import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftId, notifyDocumentSignOut } from "@/lib/document-draft-storage";
 
 // 表示中はセッションを更新し、ログアウト操作を受け付ける。
-export function SignOutButton() {
+export function SignOutButton({ ownerId }: { ownerId: string }) {
   authClient.useSession();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [returnPath, setReturnPath] = useState<string>();
+  const [signedOut, setSignedOut] = useState(false);
 
-  async function signOut() {
+  function requestSignOut() {
+    try {
+      const keys = documentDraftKeys(ownerId);
+      if (!keys.length) {
+        void signOut();
+        return;
+      }
+      const id = latestDocumentDraftId(ownerId, keys);
+      setReturnPath(id ? `/documents?document=${encodeURIComponent(id)}` : "/documents");
+    } catch {
+      setReturnPath("/documents");
+    }
+  }
+
+  async function signOut(discard = false) {
     setIsSigningOut(true);
     setErrorMessage("");
 
@@ -17,11 +35,23 @@ export function SignOutButton() {
       const { error } = await authClient.signOut();
       if (error) throw new Error("Sign-out failed");
 
-      window.location.replace("/login");
     } catch {
       setErrorMessage("ログアウトできませんでした。もう一度お試しください。");
       setIsSigningOut(false);
+      return;
     }
+    if (discard) {
+      try {
+        discardDocumentDraftsAfterSignOut(ownerId);
+      } catch {
+        setSignedOut(true);
+        setErrorMessage("ログアウトしましたが、このブラウザーの下書きを消去できませんでした。");
+        return;
+      }
+    } else {
+      try { notifyDocumentSignOut(ownerId); } catch { /* Other tabs still check their session. */ }
+    }
+    window.location.replace("/login");
   }
 
   return (
@@ -30,11 +60,21 @@ export function SignOutButton() {
         type="button"
         className="cursor-pointer rounded-md border px-4 py-2 font-medium disabled:cursor-default disabled:opacity-60"
         disabled={isSigningOut}
-        onClick={() => void signOut()}
+        onClick={requestSignOut}
       >
         {isSigningOut ? "ログアウト中…" : "ログアウト"}
       </button>
+      {returnPath && !signedOut && (
+        <section aria-label="ログアウト前の下書き確認" className="mt-3 grid gap-2 rounded-md border p-3 text-sm">
+          <p>このブラウザーに未保存の下書きがあります。</p>
+          <Link href={returnPath} className="underline">編集に戻る</Link>
+          <button type="button" disabled={isSigningOut} onClick={() => void signOut(true)} className="text-left text-rose-700">
+            下書きを破棄してログアウト
+          </button>
+        </section>
+      )}
       {errorMessage && <p role="alert">{errorMessage}</p>}
+      {signedOut && <a href="/login" className="underline">ログイン画面へ</a>}
     </div>
   );
 }

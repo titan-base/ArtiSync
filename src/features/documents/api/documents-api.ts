@@ -1,0 +1,49 @@
+export const documentChangesChannel = "artisync:document-changes";
+export const documentChangesTabId = crypto.randomUUID();
+export const documentSessionExpired = "artisync:document-session-expired";
+
+export class DocumentRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function requestDocuments(path: string, options?: RequestInit) {
+  const headers = new Headers(options?.headers);
+  if (options?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const response = await fetch(`/api/documents${path}`, {
+    ...options,
+    headers,
+    cache: "no-store",
+  });
+
+  if (!response.ok && response.status !== 409) {
+    if (response.status === 401) {
+      window.dispatchEvent(new Event(documentSessionExpired));
+      throw new DocumentRequestError(401, "セッションが切れました。ログインし直してください。");
+    }
+    const payload = await response.json().catch(() => undefined);
+    const message = typeof payload?.error === "string"
+      ? payload.error : "操作を完了できませんでした。もう一度お試しください。";
+    throw new DocumentRequestError(response.status, message);
+  }
+
+  const data = await response.json();
+  if (response.ok && options?.method && options.method !== "GET" && path !== "/contents") {
+    window.dispatchEvent(new Event(documentChangesChannel));
+    try {
+      const channel = new BroadcastChannel(documentChangesChannel);
+      try {
+        channel.postMessage(documentChangesTabId);
+      } finally {
+        channel.close();
+      }
+    } catch {
+      // Cross-tab notifications are optional when the browser restricts channels.
+    }
+  }
+  return { status: response.status, data };
+}

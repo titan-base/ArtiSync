@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { syntaxTree } from "@codemirror/language";
+import { ChangeSet, EditorState } from "@codemirror/state";
+import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
+
+const hooks = registerTypeScriptHooks();
+const { calculateDocumentMove } = await import("../src/server/domain/documents/documents.ts");
+const { markdownTextChange, rebaseMarkdownTextChange } = await import("../src/features/documents/markdown/markdown-text-change.ts");
+const { updateMarkdownProperty } = await import("../src/features/documents/markdown/markdown-property.ts");
+const { sanitizeMarkdownUrl } = await import("../src/features/documents/markdown/markdown-url.ts");
+const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
+const { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } = await import("../src/features/documents/markdown/table/markdown-table.ts");
+hooks.deregister();
+
+test("Markdown links allow web URLs, relative paths, anchors, and encoded wiki targets", () => {
+  for (const url of ["https://example.com/", "HTTP://example.com/", "../notes.md", "/documents?a=1", "#heading",
+    "artisync-wiki:Note%20A", "artisync-embed:Note%23Heading"]) {
+    assert.equal(sanitizeMarkdownUrl(url), url);
+  }
+});
+
+test("Markdown links reject control characters and URLs outside the allowlist", () => {
+  for (const url of [String.fromCharCode(1) + "/documents", "/doc" + String.fromCharCode(127), "//example.com",
+    "/\\example.com", "mailto:reader@example.com", "artisync-wiki:%FF"]) {
+    assert.equal(sanitizeMarkdownUrl(url), "");
+  }
+});
+
+test("Markdown links reject blocked schemes with or without prefix control characters", () => {
+  assert.equal(sanitizeMarkdownUrl("\u0001javascript:void(0)"), "");
+  assert.equal(sanitizeMarkdownUrl("javascript:void(0)"), "");
+  assert.equal(sanitizeMarkdownUrl("data:text/html,<p>Example</p>"), "");
+});
+
+test("deleting the last Markdown property leaves an empty property block", () => {
+  assert.equal(updateMarkdownProperty("priority: 1", "priority", undefined), "");
+  assert.equal(updateMarkdownProperty("priority: 1\nstatus: open", "priority", undefined), "status: open");
+});
+
+test("wiki target extraction retains Markdown extensions and omits headings and labels", () => {
+  const body = "[[Note.md#Heading|Label]]\n\n![[Other.MD]]\n\n\x60[[Code.md]]\x60";
+  assert.deepEqual([...wikiLinkTargets(body)], ["note.md", "other.md"]);
+  assert.deepEqual([...wikiEmbedTitles(body)], ["other.md"]);
+});
+
+test("relative Markdown links contribute document backlink targets", () => {
+  const body = "[リンク](別文書.md) [section](folder/会議.md#見出し) [self](#見出し) [web](https://example.com/web.md)";
+  assert.deepEqual([...wikiLinkTargets(body)], ["別文書.md", "会議.md"]);
+});
+
+test("Wiki aliases use the first pipe and keep remaining pipes in the label", () => {
+  const source = "[[Doc|A|B]]";
+  const parser = markdown({ base: markdownLanguage, extensions: obsidianMarkdown }).language.parser;
+  const link = parser.parse(source).topNode.firstChild.getChild("WikiLink");
+  const mark = link.firstChild;
+  assert.equal(source.slice(mark.to, link.lastChild.from), "A|B");
+  assert.deepEqual(splitWikiLabel(source.slice(2, -2)), { target: "Doc", alias: "A|B" });
+  assert.deepEqual([...documentOutgoingLinks(source).wiki], [["Doc", "A|B"]]);
+});
+
+test("link extraction handles angle-bracket destinations and skips YAML front matter", () => {
+  const source = [
+    "---", "wiki: '[[Hidden]]'", "embed: '![[Hidden Embed]]'",
+    "link: '[hidden](<Hidden.md>) <https://hidden.example>'", "---", "",
+    "[Note](<My Note.md>) [Site](<https://example.com>) <https://example.org> ![[Visible Embed]]",
+  ].join("\r\n");
+  assert.deepEqual([...wikiLinkTargets(source)], ["my note.md", "visible embed"]);
+  assert.deepEqual([...wikiEmbedTitles(source)], ["visible embed"]);
+  const { wiki, external } = documentOutgoingLinks(source);
+  assert.deepEqual([...wiki.keys()], ["My Note.md", "Visible Embed"]);
+  assert.deepEqual([...external], ["https://example.com", "https://example.org"]);
+});
+
+test("unlinked mentions exclude CRLF front matter", () => {
+  const body = "---\r\ntitle: 会議\r\nalias: MetadataOnly\r\n---\r\n\r\n会議";
+  const find = unlinkedMentionFinder(body);
+  assert.equal(find("MetadataOnly"), undefined);
+  assert.deepEqual(find("会議"), { from: body.lastIndexOf("会議"), to: body.length });
+});
+
+test("editing a YAML property preserves the trailing blank lines of a keep block scalar", () => {
+  const source = "status: draft\nnotes: |+\n  line\n\n\n";
+  const properties = updateMarkdownProperty(source, "status", "published");
+  // The editor adds the newline before the closing front matter delimiter.
+  assert.equal(`${properties}\n`, source.replace("draft", "published"));
+});
+
+test("relative Markdown links and anchors share outgoing Wiki targets", () => {
+  const examples = [
+    ["議事録.md", "議事録.md"],
+    ["folder/議事録.md#見出し", "議事録.md#見出し"],
+    ["%E8%AD%B0%E4%BA%8B%E9%8C%B2.md", "議事録.md"],
+    ["#%E8%A6%8B%E5%87%BA%E3%81%97", "#見出し"],
+  ];
+  for (const [href, target] of examples) {
+    assert.equal(markdownLinkToWikiTarget(href), target);
+    assert.deepEqual([...documentOutgoingLinks(`[link](${href})`).wiki.keys()], [target]);
+  }
+  assert.equal(markdownLinkToWikiTarget("https://host/議事録.md"), undefined);
+  assert.equal(markdownLinkToWikiTarget("%FF.md"), undefined);
+});
+
+test("Wiki targets prefer exact titles before matching without the extension", () => {
+  const markdown = { title: "会議.md" };
+  const plain = { title: "会議" };
+  for (const target of wikiLinkTargets("[[会議.md]] [[会議]] ![[会議.md]]")) {
+    assert.deepEqual(matchWikiDocuments([markdown], target), [markdown]);
+  }
+  assert.deepEqual(matchWikiDocuments([plain, markdown], " 会議.MD "), [markdown]);
+  assert.deepEqual(matchWikiDocuments([plain, markdown], "会議"), [plain]);
+  assert.deepEqual(matchWikiDocuments([plain], "会議.md"), [plain]);
+});
+
+test("typing a trailing backslash into a blank cell preserves both columns during continued editing", () => {
+  let state = EditorState.create({
+    doc: "| First | Second |\n| --- | --- |\n| | B |",
+    extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
+  });
+  const rows = () => readMarkdownTable(state, syntaxTree(state).topNode.firstChild).rows;
+  let { from, to } = rows()[1][0];
+  for (const value of ["C:", "C:\\", "", "D:\\"]) {
+    const change = markdownTableCellChange(state, from, to, value);
+    state = state.update({ changes: change }).state;
+    from = change.contentFrom;
+    to = from + value.length;
+    assert.deepEqual(rows()[1].map((cell) => cell.text), [value, "B"]);
+  }
+  assert.match(state.doc.toString(), /\| D:\\ \| B \|$/);
+});
+
+test("documents cannot move out of their vault into the unfiled root", () => {
+  const folders = [{ id: "vault", name: "Vault", parentId: null, position: 0 }];
+  const entries = [{ id: "file", parentId: "vault", position: 0 }, { id: "legacy", parentId: null, position: 0 }];
+  assert.equal(calculateDocumentMove(folders, entries, "entries", "file", { parentId: null }), null);
+  assert.deepEqual(calculateDocumentMove(folders, entries, "entries", "legacy", { parentId: null })?.positions,
+    [{ id: "legacy", parentId: null, position: -1 }]);
+});
+
+test("folder moves reject descendant destinations and existing ancestor cycles", () => {
+  const folders = [
+    { id: "folder", name: "Folder", parentId: "vault", position: 0 },
+    { id: "child", name: "Child", parentId: "folder", position: 0 },
+    { id: "a", name: "A", parentId: "b", position: 0 },
+    { id: "b", name: "B", parentId: "a", position: 0 },
+  ];
+  for (const parentId of ["child", "a"]) {
+    assert.equal(calculateDocumentMove(folders, folders, "folders", "folder", { parentId }), null);
+  }
+});
+
+test("editor sync changes only the differing range", () => {
+  const before = "---\npriority: 1\n---\n\n本文";
+  const after = before.replace("1", "20");
+  assert.deepEqual(markdownTextChange(before, after), { from: before.indexOf("1"), to: before.indexOf("1") + 1, insert: "20" });
+  assert.deepEqual(markdownTextChange("本文", "追記\n本文"), { from: 0, to: 0, insert: "追記\n" });
+  assert.equal(markdownTextChange(after, after), undefined);
+});
+
+test("the latest parent edit preserves composition changes made while synchronization waits", () => {
+  const original = "---\npriority: 1\n---\n\n本文";
+  const base = EditorState.create({ doc: original }).doc;
+  const first = ChangeSet.of({ from: base.length, insert: "か" }, base.length);
+  const second = ChangeSet.of({ from: base.length, to: base.length + 1, insert: "漢字" }, base.length + 1);
+  const local = first.compose(second);
+  const updated = rebaseMarkdownTextChange(base, original.replace("1", "30"), local);
+  assert.ok(updated);
+  assert.equal(updated.apply(local.apply(base)).toString(), original.replace("1", "30") + "漢字");
+});
+
+test("a table edit respects the current position after text is inserted before the table", () => {
+  const prefix = "追加した段落\n\n";
+  const state = EditorState.create({
+    doc: prefix + "| Title | Value |\n| --- | --- |\n| A | B |",
+    extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
+  });
+  const node = syntaxTree(state).topNode.childAfter(prefix.length);
+  assert.equal(node?.from, prefix.length);
+  const table = readMarkdownTable(state, node);
+  assert.ok(table);
+  const change = editMarkdownTableAt(table, 1, 0, "add-row");
+  assert.ok(change);
+  const updated = state.update(change).state.doc.toString();
+  assert.ok(updated.startsWith(prefix));
+  assert.equal(updated.split("\n").filter((line) => line.startsWith("|")).length, 4);
+});
+
+test("reference links resolve to the first definition for backlinks and outgoing links", () => {
+  const body = [
+    "---", "[note]: Hidden.md", "---", "",
+    "[参照][NOTE] [collapsed][] [shortcut] [ref][Two   Words] [site] [missing] [empty]()", "",
+    "[note]: <Linked%20note.md>", "[NOTE]: Ignored.md", "[collapsed]: Collapsed.md",
+    "[shortcut]: Shortcut.md", "[ two words ]: Heading.md#target-heading",
+    "[site]: https://example.com", "[empty]: Empty.md",
+  ].join("\n");
+  assert.deepEqual([...wikiLinkTargets(body)], ["linked note.md", "collapsed.md", "shortcut.md", "heading.md"]);
+  assert.deepEqual(documentOutgoingLinks(body), {
+    wiki: new Map(["Linked note.md", "Collapsed.md", "Shortcut.md", "Heading.md#target-heading"].map((url) => [url, url])),
+    external: new Set(["https://example.com"]),
+  });
+});
+
+test("an unclosed code fence in front matter does not hide unlinked mentions", () => {
+  const body = "---\r\nsummary: |\r\n  \x60\x60\x60\r\n  Note\r\n---\r\n\r\n[[Note]] then Note.";
+  const from = body.lastIndexOf("Note");
+  assert.deepEqual(unlinkedMentionFinder(body)("Note"), { from, to: from + 4 });
+});

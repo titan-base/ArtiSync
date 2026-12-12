@@ -1,0 +1,67 @@
+import { useCallback, useEffect, useRef } from "react";
+import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
+import { documentChangesChannel, documentChangesTabId, requestDocuments } from "../api/documents-api";
+import { fetchDocumentContents } from "./use-document-contents";
+
+export function mergeDocumentList(previous: DocumentListing[], entries: DocumentSummary[]): DocumentListing[] {
+  const cached = new Map(previous.map((entry) => [entry.id, entry]));
+  return entries.map((entry) => {
+    const old = cached.get(entry.id);
+    if (!old) return entry;
+    if (old.revision > entry.revision) return { ...old, folderId: entry.folderId, position: entry.position };
+    return old.body === undefined ? entry : { ...entry, body: old.body, bodyRevision: old.bodyRevision ?? old.revision };
+  });
+}
+
+export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: DocumentSummary[], loaded?: DocumentEntry) => void) {
+  const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
+  const refresh = useCallback(async (id?: string) => {
+    if (!id && pending.current?.documentId) return;
+    pending.current?.controller.abort();
+    const controller = new AbortController();
+    pending.current = { controller, documentId: id };
+    try {
+      const [list, [loaded]] = await Promise.all([
+        requestDocuments("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
+        id ? fetchDocumentContents([id], controller.signal) : [],
+      ]);
+      if (!controller.signal.aborted) {
+        apply(list.data.folders, list.data.entries, loaded);
+        return loaded;
+      }
+    } catch (error) {
+      if (id || !controller.signal.aborted) throw error;
+    } finally {
+      if (pending.current?.controller === controller) pending.current = undefined;
+    }
+  }, [apply]);
+
+  useEffect(() => {
+    const invalidate = () => {
+      if (!pending.current || pending.current.documentId) return;
+      pending.current.controller.abort();
+      pending.current = undefined;
+    };
+    const synchronize = () => { void refresh().catch(() => undefined); };
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new BroadcastChannel(documentChangesChannel);
+      channel.addEventListener("message", (event) => {
+        if (event.data !== documentChangesTabId) synchronize();
+      });
+    } catch {
+      // Window focus still refreshes the list when channels are unavailable.
+    }
+    window.addEventListener("focus", synchronize);
+    window.addEventListener(documentChangesChannel, invalidate);
+    return () => {
+      pending.current?.controller.abort();
+      pending.current = undefined;
+      try { channel?.close(); } catch { /* The channel may be unavailable. */ }
+      window.removeEventListener("focus", synchronize);
+      window.removeEventListener(documentChangesChannel, invalidate);
+    };
+  }, [refresh]);
+
+  return refresh;
+}

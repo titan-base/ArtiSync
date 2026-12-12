@@ -1,4 +1,5 @@
-import { bigint, boolean, index, pgTable, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
 export const users = pgTable("users", {
@@ -76,3 +77,61 @@ export const passkey = pgTable("passkey", {
   createdAt: timestamp("created_at"),
   aaguid: text(),
 }, (table) => [index("passkey_user_id_idx").on(table.userId)]);
+export const documentFolders = pgTable("document_folders", {
+  id: uuid().defaultRandom().primaryKey(),
+  ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  parentId: uuid("parent_id"),
+  name: text().notNull(),
+  position: integer().notNull().default(0),
+}, (table) => [
+  uniqueIndex("document_folders_owner_id_idx").on(table.ownerId, table.id),
+  index("document_folders_parent_idx").on(table.ownerId, table.parentId),
+  foreignKey({
+    name: "document_folders_parent_fk",
+    columns: [table.ownerId, table.parentId],
+    foreignColumns: [table.ownerId, table.id],
+  }),
+]);
+
+export const documents = pgTable("documents", {
+  id: uuid().defaultRandom().primaryKey(),
+  ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  folderId: uuid("folder_id"),
+  title: text().notNull(),
+  body: text().notNull().default(""),
+  revision: integer().notNull().default(1),
+  position: integer().notNull().default(0),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (table) => [
+  index("documents_folder_idx").on(table.ownerId, table.folderId),
+  index("documents_owner_deleted_at_idx").on(table.ownerId, table.deletedAt),
+  foreignKey({
+    name: "documents_folder_fk",
+    columns: [table.ownerId, table.folderId],
+    foreignColumns: [documentFolders.ownerId, documentFolders.id],
+  }),
+]);
+
+export const documentVersions = pgTable("document_versions", {
+  documentId: uuid("document_id").notNull().references(() => documents.id, { onDelete: "cascade" }),
+  revision: integer().notNull(),
+  message: varchar({ length: 240 }),
+  restoredFromRevision: integer("restored_from_revision"),
+  title: text().notNull(),
+  body: text().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("document_versions_revision_idx").on(table.documentId, table.revision),
+]);
+
+export const documentSaveRequests = pgTable("document_save_requests", {
+  documentId: uuid("document_id").notNull().references(() => documents.id, { onDelete: "cascade" }),
+  ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  requestId: uuid("request_id").notNull(),
+  fingerprint: text().notNull(),
+  revision: integer().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull().default(sql`statement_timestamp() + interval '48 hours'`),
+}, (table) => [
+  uniqueIndex("document_save_requests_key_idx").on(table.documentId, table.ownerId, table.requestId),
+  index("document_save_requests_expires_at_idx").on(table.expiresAt),
+]);
