@@ -114,4 +114,3 @@ export function MarkdownToolbar({ onApply, children }: { onApply: (tool: Markdow
     </div>
   );
 }
-

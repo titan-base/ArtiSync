@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
-import { documentChangesChannel, requestDocuments } from "../api/documents-api";
+import { documentChangesChannel, documentChangesTabId, requestDocuments } from "../api/documents-api";
 import { fetchDocumentContents } from "./use-document-contents";
 
 export function mergeDocumentList(previous: DocumentListing[], entries: DocumentSummary[]): DocumentListing[] {
@@ -22,7 +22,7 @@ export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: 
     pending.current = { controller, documentId: id };
     try {
       const [list, [loaded]] = await Promise.all([
-        requestDocuments("/", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
+        requestDocuments("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
         id ? fetchDocumentContents([id], controller.signal) : [],
       ]);
       if (!controller.signal.aborted) {
@@ -46,7 +46,9 @@ export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: 
     let channel: BroadcastChannel | undefined;
     try {
       channel = new BroadcastChannel(documentChangesChannel);
-      channel.addEventListener("message", synchronize);
+      channel.addEventListener("message", (event) => {
+        if (event.data !== documentChangesTabId) synchronize();
+      });
     } catch {
       // Window focus still refreshes the list when channels are unavailable.
     }

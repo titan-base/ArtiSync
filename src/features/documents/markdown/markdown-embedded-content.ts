@@ -15,6 +15,10 @@ export function headingLabel(source: string) {
   return source.split("\n", 1)[0].replace(/^#{1,6}[ \t]+|[ \t]+#+$/g, "").trim();
 }
 
+function headingSlug(label: string) {
+  return label.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "").replace(/\s/gu, "-");
+}
+
 export function findMarkdownAnchor(body: string, anchor: string) {
   const offset = markdownFrontMatter(body)?.[0].length ?? 0;
   const markdown = body.slice(offset);
@@ -36,19 +40,36 @@ export function findMarkdownAnchor(body: string, anchor: string) {
     return;
   }
 
+  const usedSlugs = new Set<string>();
+  const suffixes = new Map<string, number>();
+  let fallback: typeof blocks.firstChild = null;
+  let heading: typeof blocks.firstChild = null;
   for (let node = blocks.firstChild; node; node = node.nextSibling) {
-    const level = /^(?:ATX|Setext)Heading([1-6])$/.exec(node.name)?.[1];
-    if (!level || headingLabel(markdown.slice(node.from, node.to)) !== anchor) continue;
-    let end = body.length;
-    for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
-      const siblingLevel = /^(?:ATX|Setext)Heading([1-6])$/.exec(sibling.name)?.[1];
-      if (siblingLevel && Number(siblingLevel) <= Number(level)) {
-        end = offset + sibling.from;
-        break;
-      }
+    if (!/^(?:ATX|Setext)Heading[1-6]$/.test(node.name)) continue;
+    const label = headingLabel(markdown.slice(node.from, node.to));
+    if (label === anchor) {
+      heading = node;
+      break;
     }
-    return { from: offset + node.from, to: end };
+    const base = headingSlug(label);
+    let slug = base;
+    let suffix = suffixes.get(base) ?? 0;
+    while (usedSlugs.has(slug)) slug = base + "-" + ++suffix;
+    usedSlugs.add(slug);
+    suffixes.set(base, suffix);
+    if (slug === anchor) fallback = node;
   }
+
+  heading ??= fallback;
+  if (!heading) return;
+  const level = Number(heading.name.at(-1));
+  for (let sibling = heading.nextSibling; sibling; sibling = sibling.nextSibling) {
+    const siblingLevel = /^(?:ATX|Setext)Heading([1-6])$/.exec(sibling.name)?.[1];
+    if (siblingLevel && Number(siblingLevel) <= level) {
+      return { from: offset + heading.from, to: offset + sibling.from };
+    }
+  }
+  return { from: offset + heading.from, to: body.length };
 }
 
 export function resolveEmbed(target: string, current: EmbeddedDocument, documents: readonly EmbedCandidate[]) {

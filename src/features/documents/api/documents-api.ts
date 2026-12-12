@@ -1,4 +1,5 @@
 export const documentChangesChannel = "artisync:document-changes";
+export const documentChangesTabId = crypto.randomUUID();
 export const documentSessionExpired = "artisync:document-session-expired";
 
 export class DocumentRequestError extends Error {
@@ -36,7 +37,7 @@ export async function requestDocuments(path: string, options?: RequestInit) {
     try {
       const channel = new BroadcastChannel(documentChangesChannel);
       try {
-        channel.postMessage(null);
+        channel.postMessage(documentChangesTabId);
       } finally {
         channel.close();
       }

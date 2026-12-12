@@ -135,14 +135,48 @@ function markdownLinkUrl(source: string) {
   return source.replace(/^<([^<>]*)>$/, "$1");
 }
 
+type ReadingTree = ReturnType<typeof readingParser.parse>;
+type ReadingNode = ReadingTree["topNode"];
+
+function normalizeLinkLabel(label: string) {
+  return label.trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+function markdownLinkResolver(body: string, tree: ReadingTree) {
+  const references = new Map<string, string>();
+  tree.iterate({ enter({ name, node }) {
+    if (name !== "LinkReference") return;
+    const label = node.getChild("LinkLabel");
+    const url = node.getChild("URL");
+    if (label && url) {
+      const key = normalizeLinkLabel(body.slice(label.from + 1, label.to - 1));
+      if (!references.has(key)) references.set(key, markdownLinkUrl(body.slice(url.from, url.to)));
+    }
+    return false;
+  } });
+
+  return (node: ReadingNode) => {
+    const url = node.getChild("URL");
+    if (url) return markdownLinkUrl(body.slice(url.from, url.to));
+    if (node.name !== "Link" || body[node.to - 1] !== "]") return;
+    const label = node.getChild("LinkLabel");
+    const text = label && label.to - label.from > 2
+      ? body.slice(label.from + 1, label.to - 1)
+      : body.slice(node.from + 1, (label?.from ?? node.to) - 1);
+    return references.get(normalizeLinkLabel(text));
+  };
+}
+
 export function wikiLinkTargets(source: string) {
   const body = source.slice(markdownFrontMatter(source)?.[0].length ?? 0);
   const targets = new Set<string>();
-  readingParser.parse(body).iterate({
+  const tree = readingParser.parse(body);
+  const resolveLink = markdownLinkResolver(body, tree);
+  tree.iterate({
     enter({ name, from, to, node }) {
       if (name === "Link") {
-        const url = node.getChild("URL");
-        const target = url && markdownLinkToWikiTarget(markdownLinkUrl(body.slice(url.from, url.to)));
+        const url = resolveLink(node);
+        const target = url && markdownLinkToWikiTarget(url);
         const title = target && wikiTitle(target.split("#", 1)[0]);
         if (title) targets.add(title);
         return;
@@ -177,7 +211,9 @@ export function documentOutgoingLinks(source: string) {
   const body = source.slice(markdownFrontMatter(source)?.[0].length ?? 0);
   const wiki = new Map<string, string>();
   const external = new Set<string>();
-  readingParser.parse(body).iterate({
+  const tree = readingParser.parse(body);
+  const resolveLink = markdownLinkResolver(body, tree);
+  tree.iterate({
     enter({ name, from, to, node }) {
       if (name === "WikiLink" || name === "WikiEmbed") {
         const { target, alias } = splitWikiLabel(body.slice(from + (name === "WikiLink" ? 2 : 3), to - 2));
@@ -185,9 +221,8 @@ export function documentOutgoingLinks(source: string) {
         return false;
       }
       if (name === "Link" || name === "Autolink") {
-        const url = node.getChild("URL");
-        if (!url) return;
-        const value = markdownLinkUrl(body.slice(url.from, url.to));
+        const value = resolveLink(node);
+        if (!value) return;
         if (/^https?:\/\//i.test(value)) {
           external.add(value);
         } else {
@@ -201,14 +236,14 @@ export function documentOutgoingLinks(source: string) {
 }
 
 export function unlinkedMentionFinder(body: string) {
+  const start = markdownFrontMatter(body)?.[0].length ?? 0;
   const excluded: [number, number][] = [];
-  readingParser.parse(body).iterate({ enter({ name, from, to }) {
+  readingParser.parse(body.slice(start)).iterate({ enter({ name, from, to }) {
     if (["WikiLink", "WikiEmbed", "Link", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "ObsidianComment"].includes(name)) {
-      excluded.push([from, to]);
+      excluded.push([start + from, start + to]);
       return false;
     }
   } });
-  const start = markdownFrontMatter(body)?.[0].length ?? 0;
   return (title: string) => {
     if (!title || /[\[\]|#\n]/.test(title)) return;
     const boundary = /^[A-Za-z0-9_-]+$/.test(title);

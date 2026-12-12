@@ -46,6 +46,13 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
                         if (JSON.stringify(next) !== JSON.stringify(list)) write(key, next);
                       }} className="w-full rounded border border-slate-200 px-2 py-1" />}
                   </div>
+                ) : typeof scalar === "string" && scalar.includes("\n") && onChange ? (
+                  <textarea aria-label={key} key={scalar} defaultValue={scalar}
+                    rows={Math.min(8, Math.max(2, scalar.split("\n").length))}
+                    onBlur={(event) => {
+                      const next = event.target.value;
+                      if (next !== scalar) write(key, next);
+                    }} className="w-full rounded border border-slate-200 px-2 py-1" />
                 ) : editableText && onChange ? (
                   <input aria-label={key} type={typeof scalar === "number" ? "number" : "text"} key={String(scalar)}
                     onKeyDown={(event) => {

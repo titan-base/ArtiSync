@@ -402,7 +402,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
         <VaultPicker folders={vaults}
           onCreate={() => setForm("vault")} onRename={renameFolder} onDelete={deleteFolder}>
           <DocumentTrash vaults={vaults} onRestore={(restored, vault) => {
-            if (vault) setFolders((previous) => [...previous.filter((item) => item.id !== vault.id), vault]);
+            if (vault) setFolders((previous) => previous.some((item) => item.id === vault.id)
+              ? previous.map((item) => item.id === vault.id ? vault : item)
+              : [...previous, vault]);
             setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored]);
           }} />
         </VaultPicker>

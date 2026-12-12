@@ -179,4 +179,3 @@ function MatchExcerpt({ body, keyword }: { body: string; keyword: string }) {
   const end = Math.min(body.length, index + keyword.length + 36);
   return <p className="break-all px-2 text-xs text-slate-700">{start > 0 ? "…" : ""}{body.slice(start, end)}{end < body.length ? "…" : ""}</p>;
 }
-
