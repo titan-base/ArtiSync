@@ -3,12 +3,16 @@ import { test } from "node:test";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { ChangeSet, EditorState } from "@codemirror/state";
-import { calculateDocumentMove } from "../src/server/domain/documents/documents.ts";
-import { markdownTextChange, rebaseMarkdownTextChange } from "../src/features/documents/markdown/markdown-text-change.ts";
-import { updateMarkdownProperty } from "../src/features/documents/markdown/markdown-property.ts";
-import { sanitizeMarkdownUrl } from "../src/features/documents/markdown/markdown-url.ts";
-import { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } from "../src/features/documents/markdown/obsidian-markdown.ts";
-import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } from "../src/features/documents/markdown/table/markdown-table.ts";
+import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
+
+const hooks = registerTypeScriptHooks();
+const { calculateDocumentMove } = await import("../src/server/domain/documents/documents.ts");
+const { markdownTextChange, rebaseMarkdownTextChange } = await import("../src/features/documents/markdown/markdown-text-change.ts");
+const { updateMarkdownProperty } = await import("../src/features/documents/markdown/markdown-property.ts");
+const { sanitizeMarkdownUrl } = await import("../src/features/documents/markdown/markdown-url.ts");
+const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
+const { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } = await import("../src/features/documents/markdown/table/markdown-table.ts");
+hooks.deregister();
 
 test("Markdown links allow web URLs, relative paths, anchors, and encoded wiki targets", () => {
   for (const url of ["https://example.com/", "HTTP://example.com/", "../notes.md", "/documents?a=1", "#heading",
@@ -180,4 +184,25 @@ test("a table edit respects the current position after text is inserted before t
   const updated = state.update(change).state.doc.toString();
   assert.ok(updated.startsWith(prefix));
   assert.equal(updated.split("\n").filter((line) => line.startsWith("|")).length, 4);
+});
+
+test("reference links resolve to the first definition for backlinks and outgoing links", () => {
+  const body = [
+    "---", "[note]: Hidden.md", "---", "",
+    "[参照][NOTE] [collapsed][] [shortcut] [ref][Two   Words] [site] [missing] [empty]()", "",
+    "[note]: <Linked%20note.md>", "[NOTE]: Ignored.md", "[collapsed]: Collapsed.md",
+    "[shortcut]: Shortcut.md", "[ two words ]: Heading.md#target-heading",
+    "[site]: https://example.com", "[empty]: Empty.md",
+  ].join("\n");
+  assert.deepEqual([...wikiLinkTargets(body)], ["linked note.md", "collapsed.md", "shortcut.md", "heading.md"]);
+  assert.deepEqual(documentOutgoingLinks(body), {
+    wiki: new Map(["Linked note.md", "Collapsed.md", "Shortcut.md", "Heading.md#target-heading"].map((url) => [url, url])),
+    external: new Set(["https://example.com"]),
+  });
+});
+
+test("an unclosed code fence in front matter does not hide unlinked mentions", () => {
+  const body = "---\r\nsummary: |\r\n  \x60\x60\x60\r\n  Note\r\n---\r\n\r\n[[Note]] then Note.";
+  const from = body.lastIndexOf("Note");
+  assert.deepEqual(unlinkedMentionFinder(body)("Note"), { from, to: from + 4 });
 });

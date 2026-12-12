@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { registerHooks } from "node:module";
 import { Hono } from "hono";
-import { DocumentRequestError, requestDocuments } from "../src/features/documents/api/documents-api.ts";
+import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
-const src = new URL("../src/", import.meta.url);
-const hooks = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.startsWith(src.href) && specifier.startsWith(".")) {
-      return nextResolve(specifier + ".ts", context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
+const hooks = registerTypeScriptHooks();
+const { DocumentRequestError, documentChangesChannel, documentChangesTabId, requestDocuments } = await import("../src/features/documents/api/documents-api.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
 hooks.deregister();
 
@@ -22,13 +14,13 @@ const path = "/api/documents";
 
 test("document contents accept a wrapped Request with Content-Length", async () => {
   const contents = [{ id, body: "Document body" }];
-  const app = new Hono().route(path, createDocumentRoutes({
+  const app = createTestApp({
     loadContents: async (owner, ids) => {
       assert.equal(owner, "owner");
       assert.deepEqual(ids, [id]);
       return contents;
     },
-  }, async () => "owner"));
+  });
   const body = JSON.stringify({ ids: [id] });
   const request = new Request(origin + path + "/contents", {
     method: "POST",
@@ -44,8 +36,20 @@ test("document contents accept a wrapped Request with Content-Length", async () 
   assert.deepEqual(await response.json(), contents);
 });
 
-function testRoutes(service = {}) {
-  const app = new Hono().route(path, createDocumentRoutes(service, async () => "owner"));
+function createTestApp(service, authUrl) {
+  const previous = process.env.BETTER_AUTH_URL;
+  if (authUrl === undefined) delete process.env.BETTER_AUTH_URL;
+  else process.env.BETTER_AUTH_URL = authUrl;
+  try {
+    return new Hono().route(path, createDocumentRoutes(service, async () => "owner"));
+  } finally {
+    if (previous === undefined) delete process.env.BETTER_AUTH_URL;
+    else process.env.BETTER_AUTH_URL = previous;
+  }
+}
+
+function testRoutes(service = {}, authUrl) {
+  const app = createTestApp(service, authUrl);
   return (endpoint, options) => app.request(origin + path + endpoint, options);
 }
 
@@ -78,15 +82,9 @@ test("document routes validate Sec-Fetch-Site when Origin is absent", async () =
   }
 });
 
-test("configured auth origin is the only accepted explicit Origin", async (context) => {
+test("configured auth origin is the only accepted explicit Origin", async () => {
   const authOrigin = "https://auth.example";
-  const previous = process.env.BETTER_AUTH_URL;
-  process.env.BETTER_AUTH_URL = authOrigin + "/auth";
-  context.after(() => {
-    if (previous === undefined) delete process.env.BETTER_AUTH_URL;
-    else process.env.BETTER_AUTH_URL = previous;
-  });
-  const request = testRoutes({ deleteDocument: async () => true });
+  const request = testRoutes({ deleteDocument: async () => true }, authOrigin + "/auth");
   const denied = await request("/" + id, { method: "DELETE", headers: { Origin: origin, "Sec-Fetch-Site": "same-origin" } });
   assert.equal(denied.status, 403);
   assert.equal(typeof (await denied.json()).error, "string");
@@ -121,7 +119,7 @@ test("JSON routes reject non-JSON requests including an empty trash restore", as
 
 test("oversized JSON is rejected before parsing with or without Content-Length", async () => {
   const request = testRoutes();
-  const body = "x".repeat(1024 * 1024 + 1);
+  const body = "x".repeat(2 * 1024 * 1024 + 1);
   for (const length of [{}, { "Content-Length": String(body.length) }, { "Content-Length": "1" }]) {
     const response = await request("/contents", {
       method: "POST", headers: { "Content-Type": "application/json", ...length }, body,
@@ -129,6 +127,54 @@ test("oversized JSON is rejected before parsing with or without Content-Length",
     assert.equal(response.status, 413);
     assert.equal(typeof (await response.json()).error, "string");
   }
+});
+
+test("the document list is served without a trailing slash", async () => {
+  const list = { folders: [], entries: [] };
+  const response = await testRoutes({ list: async () => list })("");
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), list);
+});
+
+test("saving accepts a 512 KiB body even when JSON escaping doubles its size", async () => {
+  const body = "\\".repeat(512 * 1024);
+  const content = { title: "Escaped content", body };
+  const request = testRoutes({ save: async (owner, documentId, revision, requestId, saved) => {
+    assert.deepEqual([owner, documentId, revision, requestId, saved], ["owner", id, 1, id, content]);
+    return { status: "saved", entry: { id, ...saved, revision: 2 } };
+  } });
+  const save = (body) => request("/" + id, {
+    method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...content, body, baseRevision: 1, requestId: id }),
+  });
+  const response = await save(body);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { id, ...content, revision: 2 });
+  assert.equal((await save(body + "x")).status, 400);
+});
+
+test("revisions that will be incremented must stay within the integer limit", async () => {
+  const maxRevision = 2147483647;
+  const status = { status: "saved", entry: { id, revision: maxRevision } };
+  const request = testRoutes({
+    save: async () => status,
+    restoreVersion: async (_owner, _id, revision, source) => {
+      assert.equal(revision, maxRevision - 1);
+      assert.equal(source, maxRevision);
+      return status;
+    },
+    recordVersion: async () => "recorded",
+  });
+  const send = (endpoint, method, data) => request("/" + id + endpoint, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
+  const save = (baseRevision) => send("", "PUT", { title: "Document", body: "", requestId: id, baseRevision });
+  const restore = (revision) => send("/versions/restore", "POST", { revision, source: maxRevision });
+  assert.equal((await save(maxRevision - 1)).status, 200);
+  assert.equal((await save(maxRevision)).status, 400);
+  assert.equal((await restore(maxRevision - 1)).status, 201);
+  assert.equal((await restore(maxRevision)).status, 400);
+  assert.equal((await send("/versions", "POST", { revision: maxRevision, message: "Saved" })).status, 201);
 });
 
 test("non-numeric Content-Length is rejected with JSON", async () => {
@@ -163,6 +209,24 @@ test("document requests preserve custom headers and server validation messages",
   }), (error) => error instanceof DocumentRequestError &&
     error.status === 422 && error.message === "要求を確認してください。");
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("successful mutations broadcast the sending tab ID", async (context) => {
+  const eventTarget = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: eventTarget });
+  context.after(() => { delete globalThis.window; });
+  context.mock.method(globalThis, "fetch", async () => Response.json({ id }));
+  const postMessage = context.mock.fn();
+  const close = context.mock.fn();
+  context.mock.method(globalThis, "BroadcastChannel", function (name) {
+    assert.equal(name, documentChangesChannel);
+    return { postMessage, close };
+  });
+  await requestDocuments("/" + id, { method: "PUT", body: "{}" });
+  await requestDocuments("/contents", { method: "POST", body: "{}" });
+  assert.equal(typeof documentChangesTabId, "string");
+  assert.deepEqual(postMessage.mock.calls.map(({ arguments: args }) => args), [[documentChangesTabId]]);
+  assert.equal(close.mock.callCount(), 1);
 });
 
 test("a restricted BroadcastChannel leaves successful document requests intact", async (context) => {
