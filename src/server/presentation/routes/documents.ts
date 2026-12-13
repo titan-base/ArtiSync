@@ -5,7 +5,16 @@ import { z } from "zod";
 import { documentHistoryPageSize, maxDocumentBytes, type createDocumentService } from "../../application/documents/documents";
 
 const maxBodyBytes = 2 * 1024 * 1024;
-const oversizedBody = { error: "リクエスト本文は2 MiBまでです。" };
+// JSON encodes a control byte as six ASCII bytes. Reserve space for the title and save metadata.
+const maxSaveBytes = maxDocumentBytes * 6 + 4096;
+function requestLimit(maxSize: number, error: string) {
+  return {
+    maxSize, error,
+    middleware: bodyLimit({ maxSize, onError: (c) => c.json({ error }, 413) }),
+  };
+}
+const defaultLimit = requestLimit(maxBodyBytes, "リクエスト本文は2 MiBまでです。");
+const saveLimit = requestLimit(maxSaveBytes, "保存リクエストのサイズが上限を超えています。");
 const id = z.uuid();
 const title = z.string().trim().min(1).max(120).refine((value) => !value.includes("\u0000"));
 const nameInput = z.object({ name: title });
@@ -41,10 +50,6 @@ export function createDocumentRoutes(
 
   const authUrl = process.env.BETTER_AUTH_URL;
   const authOrigin = authUrl ? new URL(authUrl).origin : undefined;
-  const limitBody = bodyLimit({
-    maxSize: maxBodyBytes,
-    onError: (c) => c.json(oversizedBody, 413),
-  });
   routes.use("*", async (c, next) => {
     const { method, url } = c.req;
     const expectsJson = method === "POST" || method === "PUT" || method === "PATCH";
@@ -61,9 +66,10 @@ export function createDocumentRoutes(
     if (expectsJson && mediaType !== "application/json") {
       return c.json({ error: "Content-Type に application/json を指定してください。" }, 415);
     }
+    const limit = method === "PUT" ? saveLimit : defaultLimit;
     const length = c.req.header("content-length");
-    if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxBodyBytes)) {
-      return c.json(oversizedBody, 413);
+    if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > limit.maxSize)) {
+      return c.json({ error: limit.error }, 413);
     }
     const { body, headers: rawHeaders, signal } = c.req.raw;
     if (body) {
@@ -74,7 +80,7 @@ export function createDocumentRoutes(
       const init = { method, headers, body, signal, duplex: "half" };
       c.req.raw = new Request(url, init);
     }
-    return limitBody(c, next);
+    return limit.middleware(c, next);
   });
 
   return routes

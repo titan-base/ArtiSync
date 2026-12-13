@@ -153,6 +153,16 @@ test("saving accepts a 512 KiB body even when JSON escaping doubles its size", a
   assert.equal((await save(body + "x")).status, 400);
 });
 
+test("saving accepts sixfold JSON escaping but still limits the request stream", async () => {
+  const request = testRoutes({ save: async () => ({ status: "saved", entry: { id } }) });
+  const put = (body) => request("/" + id, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body,
+  });
+  const data = { title: "x".repeat(120), body: "\u001b".repeat(512 * 1024), baseRevision: 1, requestId: id };
+  assert.equal((await put(JSON.stringify(data))).status, 200);
+  assert.equal((await put("x".repeat(3 * 1024 * 1024 + 4097))).status, 413);
+});
+
 test("revisions that will be incremented must stay within the integer limit", async () => {
   const maxRevision = 2147483647;
   const status = { status: "saved", entry: { id, revision: maxRevision } };
