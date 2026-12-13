@@ -6,7 +6,7 @@ import { DocumentLink as Link } from "./document-link";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
 import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds } from "../navigation/document-navigation";
 import { requestDocuments } from "../api/documents-api";
-import { needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
+import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/obsidian-markdown";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
@@ -172,10 +172,12 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     item.body === undefined || needsDocumentBody(item) ? [] : [{ id: item.id, title: item.title, body: item.body }]);
   const pdfEmbedRevisionKey = pdfEmbedEntries.map(({ id, revision, bodyRevision }) => `${id}:${bodyRevision ?? revision}`).sort().join(",");
   const pdfEmbedsLoading = pdfEmbedDocuments.length !== pdfEmbedEntries.length;
-  const embedDocuments = useMemo(() => visibleEntries.map((item) => {
+  const searchableEntries = useMemo(() => visibleEntries.map((item) =>
+    needsDocumentBody(item) ? { ...item, body: undefined } : item), [visibleEntries]);
+  const embedDocuments = useMemo(() => searchableEntries.map((item) => {
     const draft = drafts[item.id];
     return { ...item, title: draft?.title ?? item.title, body: draft?.body ?? item.body };
-  }), [visibleEntries, drafts]);
+  }), [searchableEntries, drafts]);
   const openIds = isVault || isMissing ? [] : [...new Set([
     ...openDocuments.map((item) => item.id),
     ...[...embedTitles].flatMap((title) => matchWikiDocuments(embedDocuments, title)).map((item) => item.id),
@@ -210,11 +212,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     entries, applyBodies,
   );
   const searchError = openLoad.error ?? workspaceLoad.error;
-  const savedSideEntry = sideEntry?.body === undefined ? undefined : {
-    ...sideEntry, body: sideEntry.body, revision: sideEntry.bodyRevision ?? sideEntry.revision,
-  };
+  const savedSideEntry = sideEntry && loadedDocument(sideEntry);
   const sideBody = sideEntry ? drafts[sideEntry.id]?.body ?? sideEntry.body : undefined;
-  const sideTitle = sideEntry ? drafts[sideEntry.id]?.title ?? sideEntry.title : "";
+  const sideTitle = sideEntry ? drafts[sideEntry.id]?.title ?? savedSideEntry?.title ?? sideEntry.title : "";
 
   useEffect(() => {
     if (needsWorkspaceBodies && !isVault && !isMissing) return;
@@ -257,11 +257,11 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }
 
   function renderPane(target: DocumentListing, onClose?: () => void) {
-    if (target.body === undefined) return <div className="min-w-0 p-5">
+    const loadedTarget = loadedDocument(target);
+    if (!loadedTarget) return <div className="min-w-0 p-5">
       <p role="status">{openLoad.error ?? "文書を読み込み中…"}</p>
       {openLoad.error && <button type="button" className="mt-2 underline" onClick={openLoad.retry}>再試行</button>}
     </div>;
-    const loadedTarget = { ...target, body: target.body, revision: target.bodyRevision ?? target.revision };
     return <DocumentPane key={target.id} entry={loadedTarget} draft={drafts[target.id]} conflict={conflicts[target.id]} error={errors[target.id]}
       saving={savingIds.has(target.id)} deleting={deletingId === target.id}
       recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
@@ -421,7 +421,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
           searchStatus={missingWorkspace && bodySearchVault === workspaceId ? searchError ?? "本文を読み込み中…" : undefined}
           onRetrySearch={searchError ? () => { openLoad.retry(); workspaceLoad.retry(); } : undefined}
           folders={workspaceFolders}
-          entries={visibleEntries}
+          entries={searchableEntries}
           folderId={folderId} documentId={entry?.id}
           rightDocumentId={rightEntry?.id} rightPane={rightEntry && renderPane(rightEntry, () => {
             if (sideDocumentId === rightEntry.id) setSideDocumentId(undefined);
@@ -458,7 +458,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
               {sideView === "outline" && sideEntry.body !== undefined && <MarkdownNavigation body={drafts[sideEntry.id]?.body ?? sideEntry.body} mode="outline"
                 onJump={(position) => setOutlineJump({ id: sideEntry.id, position })} />}
               {sideView === "backlinks" && !missingWorkspace && <DocumentBacklinks current={sideEntry}
-                entries={visibleEntries.map((item) => ({ ...item, ...drafts[item.id] }))} />}
+                entries={embedDocuments} />}
               {sideView === "outgoing" && sideBody !== undefined && <DocumentOutgoingLinks key={sideEntry.id}
                 id={sideEntry.id} body={sideBody} entries={embedDocuments}
                 onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sideEntry.id === rightEntry?.id)}
@@ -466,7 +466,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
                   if (savedSideEntry) change(savedSideEntry, { title: sideTitle, body });
                 }} />}
               {(sideView === "tags" || sideView === "properties") && <DocumentVaultMetadata key={sideView} mode={sideView}
-                entries={visibleEntries.map((item) => ({ ...item, ...drafts[item.id] }))} />}
+                entries={embedDocuments} />}
               {sideView === "fileProperties" && sideBody !== undefined && <MarkdownProperties key={sideEntry.id}
                 source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={deletingId === sideEntry.id ? undefined : (source) => {
                   if (!savedSideEntry) return;

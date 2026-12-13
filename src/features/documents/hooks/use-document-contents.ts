@@ -2,6 +2,14 @@ import { useEffect, useEffectEvent, useState } from "react";
 import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
 import { requestDocuments } from "../api/documents-api";
 
+export function loadedDocument(item: DocumentListing): DocumentEntry | undefined {
+  if (item.body === undefined) return;
+  return {
+    id: item.id, folderId: item.folderId, position: item.position,
+    body: item.body, title: item.bodyTitle ?? item.title, revision: item.bodyRevision ?? item.revision,
+  };
+}
+
 export function needsDocumentBody(item: DocumentListing) {
   return item.body === undefined || (item.bodyRevision ?? item.revision) !== item.revision;
 }

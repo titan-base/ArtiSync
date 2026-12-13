@@ -24,7 +24,7 @@ const { obsidianMarkdown } = await import("../src/features/documents/markdown/ob
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
 const { documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
-const { needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
+const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { restoreDocumentDraft } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
@@ -278,7 +278,8 @@ test("list updates retain the loaded body and its revision across multiple refre
   const first = { id: "id", title: "Old", folderId: null, position: 0, revision: 1 };
   const second = { ...first, title: "New", revision: 2 };
   const [stale] = mergeDocumentList([{ ...first, body: "" }], [second]);
-  assert.deepEqual(stale, { ...second, body: "", bodyRevision: 1 });
+  assert.deepEqual(stale, { ...second, body: "", bodyRevision: 1, bodyTitle: "Old" });
+  assert.deepEqual(loadedDocument(stale), { ...first, body: "" });
   assert.equal(needsDocumentBody(stale), true);
   assert.equal(needsDocumentBody({ ...stale, bodyRevision: 2 }), false);
   assert.deepEqual(mergeDocumentList([stale], [{ ...second, revision: 3 }]), [{ ...stale, revision: 3 }]);

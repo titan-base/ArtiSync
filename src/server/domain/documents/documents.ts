@@ -20,7 +20,7 @@ export type DocumentEntry = DocumentContent & {
   position: number;
 };
 export type DocumentSummary = Omit<DocumentEntry, "body">;
-export type DocumentListing = DocumentSummary & { body?: string; bodyRevision?: number };
+export type DocumentListing = DocumentSummary & { body?: string; bodyRevision?: number; bodyTitle?: string };
 
 export type DocumentVersion = DocumentContent & {
   revision: number;

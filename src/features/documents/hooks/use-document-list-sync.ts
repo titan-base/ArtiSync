@@ -9,7 +9,7 @@ export function mergeDocumentList(previous: DocumentListing[], entries: Document
     const old = cached.get(entry.id);
     if (!old) return entry;
     if (old.revision > entry.revision) return { ...old, folderId: entry.folderId, position: entry.position };
-    return old.body === undefined ? entry : { ...entry, body: old.body, bodyRevision: old.bodyRevision ?? old.revision };
+    return old.body === undefined ? entry : { ...entry, body: old.body, bodyTitle: old.bodyTitle ?? old.title, bodyRevision: old.bodyRevision ?? old.revision };
   });
 }
 
