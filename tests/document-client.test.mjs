@@ -384,9 +384,18 @@ test("sign-out discards memory drafts when localStorage access raises SecurityEr
   const key = documentDraftStoragePrefix(owner) + "document/session";
   assert.equal(writeDocumentDraft(key, "draft"), false);
   assert.equal(readDocumentDraft(key), "draft");
-  assert.doesNotThrow(() => discardDocumentDraftsAfterSignOut(owner));
+  assert.equal(discardDocumentDraftsAfterSignOut(owner), "unavailable");
   assert.deepEqual(documentDraftKeys(owner, true), []);
   assert.equal(remove.mock.callCount(), 0);
+});
+
+test("sign-out cannot confirm deletion when storage becomes unreadable after writing", (context) => {
+  const { storage, values } = mockDraftStorage(context);
+  const key = documentDraftStoragePrefix("blocked") + "file/session";
+  assert.equal(writeDocumentDraft(key, "draft"), true);
+  context.mock.getter(storage, "length", () => { throw new DOMException("Denied", "SecurityError"); });
+  assert.equal(discardDocumentDraftsAfterSignOut("blocked"), "unavailable");
+  assert.equal(values.get(key), "draft");
 });
 
 test("deletion purges every session of one document from storage and memory", (context) => {

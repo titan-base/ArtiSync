@@ -95,22 +95,29 @@ export function notifyDocumentSignOut(ownerId: string, discard = false) {
 }
 
 function purgeDraftsByPrefix(prefix: string) {
+  clearMemoryByPrefix(prefix);
+  let keys: string[];
+  try {
+    keys = persistentDraftKeys(prefix, false);
+  } catch {
+    return "unavailable";
+  }
   let failed = false;
-  for (const key of persistentDraftKeys(prefix, true)) {
+  for (const key of keys) {
     try { localStorage.removeItem(key); } catch { failed = true; }
   }
-  clearMemoryByPrefix(prefix);
-  return failed;
+  return failed ? "failed" : "removed";
 }
 
 export function purgeDocumentDrafts(ownerId: string, id: string) {
-  if (purgeDraftsByPrefix(`${documentDraftStoragePrefix(ownerId)}${id}/`)) {
+  if (purgeDraftsByPrefix(`${documentDraftStoragePrefix(ownerId)}${id}/`) !== "removed") {
     throw new Error("Could not discard document drafts");
   }
 }
 
 export function discardDocumentDraftsAfterSignOut(ownerId: string) {
-  const failed = purgeDraftsByPrefix(documentDraftStoragePrefix(ownerId));
+  const result = purgeDraftsByPrefix(documentDraftStoragePrefix(ownerId));
   notifyDocumentSignOut(ownerId, true);
-  if (failed) throw new Error("Could not discard document drafts");
+  if (result === "failed") throw new Error("Could not discard document drafts");
+  return result;
 }

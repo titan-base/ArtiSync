@@ -331,8 +331,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
 
   async function deleteDocument(target: DocumentSummary) {
     if (deletingId || savingIds.has(target.id)) return;
-    const note = drafts[target.id] ? "未保存の変更は破棄されます。" : "";
-    if (!window.confirm(`「${target.title}」を削除済み文書へ移しますか？${note}`)) return;
+    if (!window.confirm(`「${target.title}」を削除済み文書へ移しますか？\n他のタブを含め、このブラウザーに保存された下書きも削除します。文書を復元しても下書きは戻りません。`)) return;
     setDeletingId(target.id);
     setActionError("");
     try {

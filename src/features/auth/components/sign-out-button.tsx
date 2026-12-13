@@ -42,7 +42,9 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
     }
     if (discard) {
       try {
-        discardDocumentDraftsAfterSignOut(ownerId);
+        if (discardDocumentDraftsAfterSignOut(ownerId) === "unavailable") {
+          window.alert("ログアウトしました。ブラウザーの保存領域にアクセスできず、保存済みの下書きを消去できたか確認できませんでした。");
+        }
       } catch {
         setSignedOut(true);
         setErrorMessage("ログアウトしましたが、このブラウザーの下書きを消去できませんでした。");
