@@ -89,7 +89,7 @@ test("quoted YAML line endings survive an unchanged blur and remain visible in r
     assert.equal(field.type, "textarea");
     field.props.onBlur({ target: { value: "First\nSecond" } });
     assert.equal(onChange.mock.callCount(), 0);
-    assert.match(renderSummary(source).markup, /<span class="[^"]*whitespace-pre-wrap[^"]*">First\r\n?Second<\/span>/);
+    assert.match(renderSummary(source).markup, /<span class="[^"]*whitespace-pre-wrap[^"]*">First\nSecond<\/span>/);
   }
 });
 

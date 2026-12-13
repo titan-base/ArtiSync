@@ -68,7 +68,7 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
                         write(key, typeof scalar === "number" ? null : next);
                       }
                     }} className="w-full rounded border border-slate-200 px-2 py-1" />
-                ) : <span className="whitespace-pre-wrap break-words">{editableText ? String(scalar ?? "") : "複合値"}</span>}
+                ) : <span className="whitespace-pre-wrap break-words">{editableText ? String(scalar ?? "").replace(/\r\n?/g, "\n") : "複合値"}</span>}
               </dd>
               {onChange && <button type="button" aria-label={`${key}を削除`} onClick={() => write(key, undefined)}
                 className="rounded px-2 py-1 text-slate-500 hover:bg-rose-50">×</button>}
