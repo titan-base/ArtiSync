@@ -163,7 +163,7 @@ test("revisions that will be incremented must stay within the integer limit", as
       assert.equal(source, maxRevision);
       return status;
     },
-    recordVersion: async () => "recorded",
+    recordVersion: async () => "saved",
   });
   const send = (endpoint, method, data) => request("/" + id + endpoint, {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),

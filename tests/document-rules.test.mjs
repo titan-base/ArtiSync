@@ -73,6 +73,12 @@ test("link extraction handles angle-bracket destinations and skips YAML front ma
   assert.deepEqual([...external], ["https://example.com", "https://example.org"]);
 });
 
+test("unlinked mentions exclude reference labels and destinations", () => {
+  const find = unlinkedMentionFinder("[参考][note]\n\n[note]: Note.md");
+  assert.equal(find("note"), undefined);
+  assert.equal(find("Note"), undefined);
+});
+
 test("unlinked mentions exclude CRLF front matter", () => {
   const body = "---\r\ntitle: 会議\r\nalias: MetadataOnly\r\n---\r\n\r\n会議";
   const find = unlinkedMentionFinder(body);

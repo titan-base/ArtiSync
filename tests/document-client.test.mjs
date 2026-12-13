@@ -20,7 +20,8 @@ const { markdownTablePreview } = await import("../src/features/documents/markdow
 const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
 const { obsidianMarkdown } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
-const { mergeDocumentList } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
+const { documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { restoreDocumentDraft } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
@@ -35,9 +36,36 @@ test("preview preserves indented code directly after LF or CRLF front matter", (
   }
 });
 
-test("multiline YAML properties keep line breaks and only save edits on blur", (context) => {
-  const onChange = context.mock.fn();
-  const source = "summary: |\n  First line\n  Second line\n";
+test("only another tab's message refreshes the document list", async (context) => {
+  const apply = context.mock.fn();
+  const fetch = context.mock.method(globalThis, "fetch", async () => Response.json({ folders: [], entries: [] }));
+  let refresh;
+  function ListUnderTest() {
+    refresh = useDocumentListSync(apply);
+    return null;
+  }
+  renderToStaticMarkup(createElement(ListUnderTest));
+  const synchronize = context.mock.fn(() => refresh());
+  onDocumentListMessage(documentChangesTabId, synchronize);
+  assert.equal(synchronize.mock.callCount(), 0);
+  onDocumentListMessage("other-tab", synchronize);
+  assert.equal(synchronize.mock.callCount(), 1);
+  await synchronize.mock.calls[0].result;
+  assert.deepEqual(fetch.mock.calls.map((call) => call.arguments[0]), ["/api/documents"]);
+  assert.deepEqual(apply.mock.calls[0].arguments, [[], [], undefined]);
+});
+
+test("empty slugs never create anchors and heading matches normalize NFC", () => {
+  const body = "## !!!\n## ???\n## \u304c\u3063\u3053\u3046";
+  assert.equal(findMarkdownAnchor(body, ""), undefined);
+  assert.equal(findMarkdownAnchor(body, "-1"), undefined);
+  const nfd = "\u304b\u3099\u3063\u3053\u3046";
+  assert.deepEqual(findMarkdownAnchor(body, nfd), { from: body.lastIndexOf("##"), to: body.length });
+  const slugBody = body + " A";
+  assert.deepEqual(findMarkdownAnchor(slugBody, nfd + "-a"), { from: body.lastIndexOf("##"), to: slugBody.length });
+});
+
+function renderSummary(source, onChange) {
   let field;
   function findField(element) {
     if (!isValidElement(element)) return;
@@ -50,6 +78,25 @@ test("multiline YAML properties keep line breaks and only save edits on blur", (
     return properties;
   }
   const markup = renderToStaticMarkup(createElement(PropertiesUnderTest));
+  return { markup, field };
+}
+
+test("quoted YAML line endings survive an unchanged blur and remain visible in read mode", (context) => {
+  const onChange = context.mock.fn();
+  for (const newline of ["\\r\\n", "\\r"]) {
+    const source = 'summary: "First' + newline + 'Second"';
+    const { field } = renderSummary(source, onChange);
+    assert.equal(field.type, "textarea");
+    field.props.onBlur({ target: { value: "First\nSecond" } });
+    assert.equal(onChange.mock.callCount(), 0);
+    assert.match(renderSummary(source).markup, /<span class="[^"]*whitespace-pre-wrap[^"]*">First\r\n?Second<\/span>/);
+  }
+});
+
+test("multiline YAML properties keep line breaks and only save edits on blur", (context) => {
+  const onChange = context.mock.fn();
+  const source = "summary: |\n  First line\n  Second line\n";
+  const { markup, field } = renderSummary(source, onChange);
   assert.match(markup, /<textarea[^>]*aria-label="summary"[^>]*>First line\nSecond line\n<\/textarea>/);
   field.props.onBlur({ target: { value: field.props.defaultValue } });
   assert.equal(onChange.mock.callCount(), 0);
