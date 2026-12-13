@@ -17,7 +17,8 @@ const { MarkdownPreview, splitMarkdownPreview } = await import("../src/features/
 const { moveToSkippedLine, typewriterScrolling, typewriterScrollRatio, typewriterScrollTop } = await import("../src/features/documents/components/markdown-live-editor.tsx");
 const { DocumentBacklinks } = await import("../src/features/documents/components/document-backlinks.tsx");
 const { markdownEnhancements } = await import("../src/features/documents/markdown/markdown-enhancements.tsx");
-const { markdownTablePreview } = await import("../src/features/documents/markdown/table/markdown-table-preview.ts");
+const { MarkdownTableCellPreview } = await import("../src/features/documents/components/markdown-table-cell-preview.tsx");
+const { handleTableCellClick, markdownTablePreview } = await import("../src/features/documents/markdown/table/markdown-table-preview.ts");
 const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
 const { obsidianMarkdown } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
@@ -185,12 +186,89 @@ test("live preview omits math blocks overlapping fenced code or containing multi
   assert.deepEqual(getMath("$$a$$\n\n$$\nb\n$$"), ["a", "b"]);
 });
 
+test("live table cells render document links, sanitize URLs and hide comments", () => {
+  const render = (text) => renderToStaticMarkup(createElement(MarkdownTableCellPreview, { text }));
+  const hint = "Ctrl / ⌘ + クリックで開く";
+  const link = (target, label) => `<span class="cursor-pointer text-violet-700 underline" data-wiki-target="${target}" title="${hint}">${label}</span>`;
+  assert.equal(render("[[テスト]]"), link("テスト", "テスト"));
+  assert.equal(render("[[テスト\\|別名]]"), link("テスト", "別名"));
+  assert.equal(render("[議事録](議事録.md)"), link("議事録.md", "議事録"));
+  assert.equal(
+    render("[外部](https://example.com)"),
+    `<span class="cursor-pointer text-violet-700 underline" data-external-href="https://example.com" title="${hint}">外部</span>`,
+  );
+  assert.equal(render("[危険](javascript:alert(1))"), "<span>危険</span>");
+  assert.equal(render("[x](/documents)"), "<span>x</span>");
+  assert.equal(render("[x](artisync-embed:Foo)"), "<span>x</span>");
+  assert.equal(render("[x](file.txt)"), "<span>x</span>");
+  assert.equal(render("表示%%hidden%%"), "表示");
+});
+
+test("table clicks finish the active cell before opening a link or editing", () => {
+  function click(keys, link) {
+    const calls = [];
+    handleTableCellClick({ ctrlKey: false, metaKey: false, ...keys }, link, {
+      finish: () => calls.push("finish"),
+      openWiki: (target) => calls.push(["wiki", target]),
+      openExternal: (...args) => calls.push(["open", ...args]),
+      edit: () => calls.push("edit"),
+    });
+    return calls;
+  }
+  const wiki = { wikiTarget: "議事録.md" };
+  const external = { externalHref: "https://example.com" };
+  for (const keys of [{ ctrlKey: true }, { metaKey: true }]) {
+    assert.deepEqual(click(keys, wiki), ["finish", ["wiki", "議事録.md"]]);
+    assert.deepEqual(click(keys, external), ["finish", ["open", external.externalHref, "_blank", "noopener,noreferrer"]]);
+    assert.deepEqual(click(keys, { externalHref: "javascript:alert(1)" }), ["finish", "edit"]);
+  }
+  assert.deepEqual(click({}, wiki), ["finish", "edit"]);
+  assert.deepEqual(click({}, external), ["finish", "edit"]);
+});
+
+function liveLinkAttributes(doc, to = doc.length) {
+  const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })] });
+  const decorations = markdownDecorations.create({ state, viewport: { from: 0, to }, hasFocus: false }).decorations;
+  const attrs = [];
+  for (let cursor = decorations.iter(); cursor.value; cursor.next()) {
+    const spec = cursor.value.spec;
+    if (spec.class === "md-link") attrs.push(spec.attributes ?? null);
+  }
+  return attrs;
+}
+
+test("live links resolve full, collapsed and shortcut references outside the viewport", () => {
+  const hint = "Ctrl / ⌘ + クリックで開く";
+  const visible = "[参照][note] [外部][ext] [collapsed][] [shortcut]";
+  const doc = visible + "\n\n[note]: 議事録.md\n[ext]: https://example.com\n[collapsed]: Note.md\n[shortcut]: #sec";
+  assert.deepEqual(liveLinkAttributes(doc, visible.length), [
+    { "data-wiki-target": "議事録.md", title: hint },
+    { "data-external-href": "https://example.com", title: hint },
+    { "data-wiki-target": "Note.md", title: hint },
+    { "data-wiki-target": "#sec", title: hint },
+  ]);
+});
+
+test("live editor link decorations attach target, external href, and click hint", () => {
+  const doc = "[[テスト]] [議事録](議事録.md) [移動](#sec) [外部](https://example.com) [危険](javascript:alert(1))";
+  const attrs = liveLinkAttributes(doc);
+  const hint = "Ctrl / ⌘ + クリックで開く";
+  assert.deepEqual(attrs, [
+    { "data-wiki-target": "テスト", title: hint },
+    { "data-wiki-target": "議事録.md", title: hint },
+    { "data-wiki-target": "#sec", title: hint },
+    { "data-external-href": "https://example.com", title: hint },
+    null,
+  ]);
+});
+
 test("live table previews skip tables inside the YAML front matter", () => {
+  const extensions = markdownTablePreview();
   const doc = "---\n\n| Hidden |\n| --- |\n\n---\n\n| Visible |\n| --- |";
   const state = EditorState.create({
-    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), markdownTablePreview],
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
   });
-  const tables = state.field(markdownTablePreview[0]).decorations.iter();
+  const tables = state.field(extensions[0]).decorations.iter();
   assert.equal(tables.from, doc.indexOf("| Visible |"));
   tables.next();
   assert.equal(tables.value, null);

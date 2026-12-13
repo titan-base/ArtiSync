@@ -7,6 +7,7 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { markdownDecorations, markdownEditorTheme } from "../markdown/markdown-decorations";
 import { findMarkdownAnchor, markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { markdownEnhancements, refreshMarkdownEmbeds } from "../markdown/markdown-enhancements";
+import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
 import { canEditMarkdownTable, editMarkdownTable, type TableAction } from "../markdown/table/markdown-table";
 import { markdownTablePreview } from "../markdown/table/markdown-table-preview";
 import { obsidianMarkdown } from "../markdown/obsidian-markdown";
@@ -251,9 +252,16 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
             mousedown(event, view) {
               if ((!event.ctrlKey && !event.metaKey) || !(event.target instanceof Element)) return false;
               const target = event.target.closest<HTMLElement>("[data-wiki-target]")?.dataset.wikiTarget;
-              if (!target) return false;
+              if (target) {
+                event.preventDefault();
+                followWiki(target, view);
+                return true;
+              }
+              const external = event.target.closest<HTMLElement>("[data-external-href]")?.dataset.externalHref;
+              const safe = external ? sanitizeMarkdownUrl(external) : "";
+              if (!/^https?:\/\//i.test(safe)) return false;
               event.preventDefault();
-              followWiki(target, view);
+              window.open(safe, "_blank", "noopener,noreferrer");
               return true;
             },
           }),
@@ -263,7 +271,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
             const context = embedContext.current;
             return resolveEmbed(target, { id: context.id, title: context.title, body: source }, context.embedDocuments);
           }, followWiki),
-          markdownTablePreview,
+          markdownTablePreview(followWiki),
           markdownEditorTheme,
           typewriterScrolling(),
           EditorView.updateListener.of((update) => {

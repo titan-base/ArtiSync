@@ -1,14 +1,37 @@
 import { syntaxTree } from "@codemirror/language";
-import { StateEffect, StateField, type EditorState } from "@codemirror/state";
+import { Facet, StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { markdownFrontMatter } from "../obsidian-markdown";
+import { sanitizeMarkdownUrl } from "../markdown-url";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
 import { openTableInsertMenu, selectTableBand, tableAddButton, tableBandControls, type TableBand } from "./markdown-table-controls";
 
+type OpenWiki = (target: string, view: EditorView) => boolean;
+
+export function handleTableCellClick(
+  event: Pick<MouseEvent, "ctrlKey" | "metaKey">,
+  link: DOMStringMap | undefined,
+  actions: {
+    finish: () => void;
+    openWiki?: (target: string) => void;
+    openExternal: (url: string, target: string, features: string) => void;
+    edit: () => void;
+  },
+) {
+  actions.finish();
+  if ((event.ctrlKey || event.metaKey) && link) {
+    if (link.wikiTarget && actions.openWiki) return actions.openWiki(link.wikiTarget);
+    const safe = sanitizeMarkdownUrl(link.externalHref ?? "");
+    if (/^https?:\/\//i.test(safe)) return actions.openExternal(safe, "_blank", "noopener,noreferrer");
+  }
+  actions.edit();
+}
+
+const wikiHandlers = Facet.define<OpenWiki>();
 const editorFocus = StateEffect.define<boolean>();
 const activeCells = new WeakMap<HTMLElement, { from: number; to: number; value: string; row: number; column: number; finish: () => void }>();
 const destroyedTables = new WeakSet<HTMLElement>();
@@ -133,8 +156,7 @@ class TablePreview extends WidgetType {
           event.preventDefault();
           event.stopPropagation();
         };
-        button.onclick = (event) => {
-          activeCells.get(wrapper)?.finish();
+        const edit = (event: MouseEvent) => {
           selectTableBand(wrapper);
           const current = currentTable(view, wrapper);
           if (!current) return;
@@ -149,6 +171,18 @@ class TablePreview extends WidgetType {
             return;
           }
           this.changeStructure(view, wrapper, rowIndex, 0, "pad-row", { row: rowIndex, column });
+        };
+        button.onclick = (event) => {
+          const link = event.target instanceof Element
+            ? event.target.closest<HTMLElement>("[data-wiki-target], [data-external-href]")?.dataset
+            : undefined;
+          const openWiki = view.state.facet(wikiHandlers)[0];
+          handleTableCellClick(event, link, {
+            finish: () => activeCells.get(wrapper)?.finish(),
+            openWiki: openWiki && ((target) => openWiki(target, view)),
+            openExternal: window.open.bind(window),
+            edit: () => edit(event),
+          });
         };
         element.append(button);
         controls.append(element, rowIndex, column);
@@ -309,8 +343,11 @@ const field = StateField.define<{ focused: boolean; decorations: DecorationSet }
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
 
-export const markdownTablePreview = [
-  field,
+export function markdownTablePreview(openWiki?: OpenWiki) {
+  return [field, tableExtensions, openWiki ? wikiHandlers.of(openWiki) : []] as const;
+}
+
+const tableExtensions = [
   EditorView.focusChangeEffect.of((_state, focused) => editorFocus.of(focused)),
   EditorView.theme({
     // CodeMirror measures block widgets by their border box for cursor hit-testing.
@@ -329,6 +366,7 @@ export const markdownTablePreview = [
       textAlign: "inherit", whiteSpace: "normal", overflowWrap: "anywhere", cursor: "text",
     },
     ".md-table-cell-button:hover, .md-table-cell-button:focus-visible": { background: "#f5f3ff" },
+    ".md-table-cell-button [data-wiki-target], .md-table-cell-button [data-external-href]": { cursor: "pointer" },
     ".md-table-cell-input": {
       display: "block", fieldSizing: "content", width: "100%", minWidth: "3.75em", resize: "none",
       padding: "0.35rem 0.65rem", outline: "2px solid #c4b5fd", outlineOffset: "-2px", background: "#faf5ff",

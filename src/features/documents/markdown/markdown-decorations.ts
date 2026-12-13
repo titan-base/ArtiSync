@@ -3,7 +3,10 @@ import type { Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import { TaskCheckbox } from "./markdown-task-checkbox";
 import { markdownFrontMatter } from "./markdown-embedded-content";
-import { splitWikiLabel } from "./obsidian-markdown";
+import { markdownLinkResolver, markdownLinkToWikiTarget, splitWikiLabel } from "./obsidian-markdown";
+import { sanitizeMarkdownUrl } from "./markdown-url";
+
+export const liveLinkHint = "Ctrl / ⌘ + クリックで開く";
 
 const lineStyles: Record<string, string> = {
   ATXHeading1: "md-heading-1", SetextHeading1: "md-heading-1",
@@ -67,7 +70,9 @@ export function buildMarkdownDecorations(view: EditorView) {
     }
   }
 
-  syntaxTree(state).iterate({
+  const tree = syntaxTree(state);
+  let resolveLink: ReturnType<typeof markdownLinkResolver> | undefined;
+  tree.iterate({
     from: viewport.from,
     to: viewport.to,
     enter({ name, from, to, node }) {
@@ -127,9 +132,20 @@ export function buildMarkdownDecorations(view: EditorView) {
           if (lineStyles[name]) {
             decorations.push(Decoration.line({ class: style }).range(line.from));
           } else if (Math.max(from, line.from) < Math.min(to, line.to)) {
-            const attributes = name === "WikiLink"
-              ? { "data-wiki-target": splitWikiLabel(doc.sliceString(from + 2, to - 2)).target }
-              : undefined;
+            let attributes: Record<string, string> | undefined;
+            if (name === "WikiLink") {
+              const target = splitWikiLabel(doc.sliceString(from + 2, to - 2)).target;
+              if (target) attributes = { "data-wiki-target": target, title: liveLinkHint };
+            } else if (name === "Link") {
+              resolveLink ??= markdownLinkResolver(doc.toString(), tree, frontMatterEnd);
+              const safe = sanitizeMarkdownUrl(resolveLink(node) ?? "");
+              if (/^https?:\/\//i.test(safe)) {
+                attributes = { "data-external-href": safe, title: liveLinkHint };
+              } else {
+                const target = safe ? markdownLinkToWikiTarget(safe) : undefined;
+                if (target) attributes = { "data-wiki-target": target, title: liveLinkHint };
+              }
+            }
             decorations.push(Decoration.mark({ class: style, attributes }).range(Math.max(from, line.from), Math.min(to, line.to)));
           }
         }
@@ -216,7 +232,7 @@ export const markdownEditorTheme = EditorView.theme({
   ".md-inline-code, .cm-line.md-code-block": { fontFamily: "monospace", backgroundColor: "#f1f5f9" },
   ".md-inline-code": { borderRadius: "3px", color: "#6d28d9" },
   ".md-link": { color: "#6d28d9", textDecoration: "underline" },
-  ".md-link[data-wiki-target]": { cursor: "pointer" },
+  ".md-link[data-wiki-target], .md-link[data-external-href]": { cursor: "pointer" },
   ".md-image": { color: "#475569" },
   ".cm-line.md-quote": { borderLeft: "3px solid #cbd5e1", color: "#475569" },
   ".cm-line.md-callout": { borderLeft: "3px solid #8b5cf6", backgroundColor: "#f5f3ff" },

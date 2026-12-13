@@ -142,9 +142,9 @@ function normalizeLinkLabel(label: string) {
   return label.trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-function markdownLinkResolver(body: string, tree: ReadingTree) {
+export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) {
   const references = new Map<string, string>();
-  tree.iterate({ enter({ name, node }) {
+  tree.iterate({ from, enter({ name, node }) {
     if (name !== "LinkReference") return;
     const label = node.getChild("LinkLabel");
     const url = node.getChild("URL");
