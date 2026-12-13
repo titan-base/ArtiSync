@@ -274,6 +274,23 @@ test("live table previews skip tables inside the YAML front matter", () => {
   assert.equal(tables.value, null);
 });
 
+test("table links follow document references and update when only the definition changes", () => {
+  const extensions = markdownTablePreview();
+  const doc = "---\n[site]: https://hidden.test\n---\n\n| [x][SITE] |\n| --- |\n\n[site]: https://example.test";
+  const state = EditorState.create({
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
+  });
+  const widget = (state) => state.field(extensions[0]).decorations.iter().value.spec.widget;
+  const render = (item) => renderToStaticMarkup(createElement(MarkdownTableCellPreview, {
+    text: item.table.rows[0][0].text, references: item.references,
+  }));
+  const before = widget(state);
+  assert.match(render(before), /data-external-href="https:\/\/example.test"/);
+  const after = widget(state.update({ changes: { from: doc.lastIndexOf("https:"), to: doc.length, insert: "Intro.md" } }).state);
+  assert.equal(before.eq(after), false);
+  assert.match(render(after), /data-wiki-target="Intro\.md"/);
+});
+
 test("list updates retain the loaded body and its revision across multiple refreshes", () => {
   const first = { id: "id", title: "Old", folderId: null, position: 0, revision: 1 };
   const second = { ...first, title: "New", revision: 2 };

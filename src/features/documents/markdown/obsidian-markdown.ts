@@ -138,11 +138,11 @@ function markdownLinkUrl(source: string) {
 type ReadingTree = ReturnType<typeof readingParser.parse>;
 type ReadingNode = ReadingTree["topNode"];
 
-function normalizeLinkLabel(label: string) {
+export function normalizeLinkLabel(label: string) {
   return label.trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) {
+export function markdownReferences(body: string, tree: ReadingTree, from = 0) {
   const references = new Map<string, string>();
   tree.iterate({ from, enter({ name, node }) {
     if (name !== "LinkReference") return;
@@ -150,11 +150,16 @@ export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) 
     const url = node.getChild("URL");
     if (label && url) {
       const key = normalizeLinkLabel(body.slice(label.from + 1, label.to - 1));
-      if (!references.has(key)) references.set(key, markdownLinkUrl(body.slice(url.from, url.to)));
+      if (!references.has(key)) references.set(key, body.slice(url.from, url.to));
     }
     return false;
   } });
 
+  return references;
+}
+
+export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) {
+  const references = markdownReferences(body, tree, from);
   return (node: ReadingNode) => {
     const url = node.getChild("URL");
     if (url) return markdownLinkUrl(body.slice(url.from, url.to));
@@ -163,7 +168,8 @@ export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) 
     const text = label && label.to - label.from > 2
       ? body.slice(label.from + 1, label.to - 1)
       : body.slice(node.from + 1, (label?.from ?? node.to) - 1);
-    return references.get(normalizeLinkLabel(text));
+    const destination = references.get(normalizeLinkLabel(text));
+    if (destination) return markdownLinkUrl(destination);
   };
 }
 

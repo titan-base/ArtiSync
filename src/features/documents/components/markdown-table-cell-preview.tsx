@@ -2,11 +2,22 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { liveLinkHint } from "../markdown/markdown-decorations";
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
-import { markdownLinkToWikiTarget, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/obsidian-markdown";
+import { markdownLinkToWikiTarget, normalizeLinkLabel, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/obsidian-markdown";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
 
-export function MarkdownTableCellPreview({ text }: { text: string }) {
+export function MarkdownTableCellPreview({ text, references }: {
+  text: string;
+  references?: ReadonlyMap<string, string>;
+}) {
   if (!text) return "\u00a0";
+  // Only pass definitions used by this cell to the GFM parser.
+  const definitions = new Set<string>();
+  if (references?.size) {
+    for (const [label, name] of text.matchAll(/\[((?:\\.|[^\[\]\\])+)\]/g)) {
+      const url = references.get(normalizeLinkLabel(name));
+      if (url) definitions.add(label + ": " + url);
+    }
+  }
   return (
     <Markdown
       urlTransform={sanitizeMarkdownUrl}
@@ -39,7 +50,7 @@ export function MarkdownTableCellPreview({ text }: { text: string }) {
         img: ({ alt }) => <span>{alt || "画像"}</span>,
       }}
     >
-      {withPreviewWikiLinks(withoutMarkdownComments(`| ${text} |\n| --- |`))}
+      {withPreviewWikiLinks(withoutMarkdownComments(`| ${text} |\n| --- |`)) + "\n\n" + [...definitions].join("\n")}
     </Markdown>
   );
 }

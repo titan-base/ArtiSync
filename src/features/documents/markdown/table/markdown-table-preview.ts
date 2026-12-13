@@ -4,7 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { markdownFrontMatter } from "../obsidian-markdown";
+import { markdownFrontMatter, markdownReferences } from "../obsidian-markdown";
 import { sanitizeMarkdownUrl } from "../markdown-url";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
@@ -66,13 +66,15 @@ function currentTable(view: EditorView, wrapper: HTMLElement) {
 }
 
 class TablePreview extends WidgetType {
-  constructor(readonly table: MarkdownTable, readonly source: string) { super(); }
+  constructor(readonly table: MarkdownTable, readonly source: string,
+    readonly references: ReadonlyMap<string, string>, readonly referenceKey: string) { super(); }
 
   eq(other: TablePreview) {
-    return this.source === other.source;
+    return this.source === other.source && this.referenceKey === other.referenceKey;
   }
 
   updateDOM(wrapper: HTMLElement, _view: EditorView, previous: this) {
+    if (this.referenceKey !== previous.referenceKey) return false;
     const active = activeCells.get(wrapper);
     if (!this.eq(previous) && (!active || previous.table.from !== this.table.from ||
       previous.table.alignment.join("|") !== this.table.alignment.join("|") ||
@@ -102,7 +104,7 @@ class TablePreview extends WidgetType {
     cellRoots.set(wrapper, root);
     const slots: { row: number; column: number; element: HTMLElement }[] = [];
     const renderCells = (current: MarkdownTable) => root.render(slots.map(({ row, column, element }) =>
-      createPortal(createElement(CellPreview, { text: current.rows[row]?.[column]?.text ?? "" }), element, `${row}:${column}`),
+      createPortal(createElement(CellPreview, { text: current.rows[row]?.[column]?.text ?? "", references: this.references }), element, `${row}:${column}`),
     ));
     const applyBandChange = (row: number, column: number, action: TableAction, band: TableBand, dropIndex?: number) => {
       activeCells.get(wrapper)?.finish();
@@ -316,15 +318,22 @@ class TablePreview extends WidgetType {
 
 function previews(state: EditorState, focused: boolean) {
   const ranges = [];
-  const frontMatterEnd = markdownFrontMatter(state.doc.toString())?.[0].length ?? 0;
+  const body = state.doc.toString();
+  let references: Map<string, string> | undefined;
+  let referenceKey = "";
+  const frontMatterEnd = markdownFrontMatter(body)?.[0].length ?? 0;
   for (let node = syntaxTree(state).topNode.firstChild; node; node = node.nextSibling) {
     if (node.name !== "Table" || node.from < frontMatterEnd) continue;
     if (focused && state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from)) continue;
     const table = readMarkdownTable(state, node);
     if (!table?.alignment.length) continue;
+    if (!references) {
+      references = markdownReferences(body, syntaxTree(state), frontMatterEnd);
+      referenceKey = JSON.stringify([...references]);
+    }
     ranges.push(Decoration.replace({
       block: true,
-      widget: new TablePreview(table, state.sliceDoc(table.from, table.to)),
+      widget: new TablePreview(table, state.sliceDoc(table.from, table.to), references, referenceKey),
     }).range(table.from, table.to));
   }
   return Decoration.set(ranges, true);
