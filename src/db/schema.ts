@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
 export const users = pgTable("users", {
@@ -84,7 +84,7 @@ export const documentFolders = pgTable("document_folders", {
   name: text().notNull(),
   position: integer().notNull().default(0),
 }, (table) => [
-  uniqueIndex("document_folders_owner_id_idx").on(table.ownerId, table.id),
+  unique("document_folders_owner_id_unique").on(table.ownerId, table.id),
   index("document_folders_parent_idx").on(table.ownerId, table.parentId),
   foreignKey({
     name: "document_folders_parent_fk",
