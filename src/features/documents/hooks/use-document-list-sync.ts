@@ -13,6 +13,10 @@ export function mergeDocumentList(previous: DocumentListing[], entries: Document
   });
 }
 
+export function onDocumentListMessage(message: unknown, synchronize: () => void) {
+  if (message !== documentChangesTabId) synchronize();
+}
+
 export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: DocumentSummary[], loaded?: DocumentEntry) => void) {
   const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
   const refresh = useCallback(async (id?: string) => {
@@ -47,7 +51,7 @@ export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: 
     try {
       channel = new BroadcastChannel(documentChangesChannel);
       channel.addEventListener("message", (event) => {
-        if (event.data !== documentChangesTabId) synchronize();
+        onDocumentListMessage(event.data, synchronize);
       });
     } catch {
       // Window focus still refreshes the list when channels are unavailable.

@@ -239,7 +239,7 @@ export function unlinkedMentionFinder(body: string) {
   const start = markdownFrontMatter(body)?.[0].length ?? 0;
   const excluded: [number, number][] = [];
   readingParser.parse(body.slice(start)).iterate({ enter({ name, from, to }) {
-    if (["WikiLink", "WikiEmbed", "Link", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "ObsidianComment"].includes(name)) {
+    if (["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "ObsidianComment"].includes(name)) {
       excluded.push([start + from, start + to]);
       return false;
     }

@@ -1,5 +1,5 @@
 export const documentChangesChannel = "artisync:document-changes";
-export const documentChangesTabId = crypto.randomUUID();
+export const documentChangesTabId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 export const documentSessionExpired = "artisync:document-session-expired";
 
 export class DocumentRequestError extends Error {

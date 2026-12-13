@@ -20,6 +20,7 @@ function headingSlug(label: string) {
 }
 
 export function findMarkdownAnchor(body: string, anchor: string) {
+  if (!anchor) return;
   const offset = markdownFrontMatter(body)?.[0].length ?? 0;
   const markdown = body.slice(offset);
   const blocks = markdownLanguage.parser.parse(markdown).topNode;
@@ -40,6 +41,7 @@ export function findMarkdownAnchor(body: string, anchor: string) {
     return;
   }
 
+  const normalizedAnchor = anchor.normalize("NFC");
   const usedSlugs = new Set<string>();
   const suffixes = new Map<string, number>();
   let fallback: typeof blocks.firstChild = null;
@@ -47,17 +49,18 @@ export function findMarkdownAnchor(body: string, anchor: string) {
   for (let node = blocks.firstChild; node; node = node.nextSibling) {
     if (!/^(?:ATX|Setext)Heading[1-6]$/.test(node.name)) continue;
     const label = headingLabel(markdown.slice(node.from, node.to));
-    if (label === anchor) {
+    if (label.normalize("NFC") === normalizedAnchor) {
       heading = node;
       break;
     }
     const base = headingSlug(label);
+    if (!base) continue;
     let slug = base;
     let suffix = suffixes.get(base) ?? 0;
     while (usedSlugs.has(slug)) slug = base + "-" + ++suffix;
     usedSlugs.add(slug);
     suffixes.set(base, suffix);
-    if (slug === anchor) fallback = node;
+    if (slug === normalizedAnchor) fallback = node;
   }
 
   heading ??= fallback;
