@@ -17,6 +17,37 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
     if (next !== undefined) onChange?.(next);
   }
 
+  function renderListEditor(key: string, list: string[]) {
+    if (!list.some((token) => /[\r\n]/.test(token))) {
+      const initial = list.join("\n");
+      return <textarea aria-label={key} key={JSON.stringify(list)} defaultValue={initial} rows={Math.max(1, list.length)}
+        onBlur={(event) => {
+          if (event.target.value === initial) return;
+          const next = event.target.value.split("\n").map((line) => line.trim()).filter(Boolean);
+          if (JSON.stringify(next) !== JSON.stringify(list)) write(key, next);
+        }} className="w-full rounded border border-slate-200 px-2 py-1" />;
+    }
+
+    return <>
+      {list.map((token, index) => (
+        <div key={index} className="flex items-start gap-1">
+          <textarea aria-label={`${key} ${index + 1}`} key={token} defaultValue={token}
+            rows={Math.min(8, Math.max(2, token.split(/\r\n?|\n/).length))}
+            onBlur={(event) => {
+              const next = event.target.value;
+              if (next === token.replace(/\r\n?/g, "\n")) return;
+              write(key, list.map((entry, i) => i === index ? next : entry));
+            }} className="min-w-0 flex-1 rounded border border-slate-200 px-2 py-1" />
+          <button type="button" aria-label={`${key} ${index + 1}を削除`}
+            onClick={() => write(key, list.filter((_, i) => i !== index))}
+            className="rounded px-2 py-1 text-slate-500 hover:bg-rose-50">×</button>
+        </div>
+      ))}
+      <button type="button" aria-label={`${key}に項目を追加`} onClick={() => write(key, [...list, ""])}
+        className="rounded px-2 py-1 text-violet-700 hover:bg-violet-50">項目を追加</button>
+    </>;
+  }
+
   return (
     <section aria-label="文書のプロパティ" className="space-y-2">
       <h2 className="text-sm font-semibold text-slate-600">プロパティ</h2>
@@ -39,12 +70,8 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
                 ) : list ? (
                   <div className="space-y-1">
                     <ul className="flex flex-wrap gap-1">{list.map((token, index) => <li key={`${index}:${token}`}
-                      className="rounded-full bg-violet-50 px-2 py-0.5 text-violet-700">{token}</li>)}</ul>
-                    {onChange && <textarea aria-label={key} key={JSON.stringify(list)} defaultValue={list.join("\n")} rows={Math.max(1, list.length)}
-                      onBlur={(event) => {
-                        const next = event.target.value.split("\n").map((line) => line.trim()).filter(Boolean);
-                        if (JSON.stringify(next) !== JSON.stringify(list)) write(key, next);
-                      }} className="w-full rounded border border-slate-200 px-2 py-1" />}
+                      className="min-w-0 rounded-full bg-violet-50 px-2 py-0.5 whitespace-pre-wrap break-words text-violet-700">{token.replace(/\r\n?/g, "\n")}</li>)}</ul>
+                    {onChange && renderListEditor(key, list)}
                   </div>
                 ) : typeof scalar === "string" && /[\r\n]/.test(scalar) && onChange ? (
                   <textarea aria-label={key} key={scalar} defaultValue={scalar}

@@ -6,6 +6,7 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Children, createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parse } from "yaml";
 
 import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
@@ -65,11 +66,12 @@ test("empty slugs never create anchors and heading matches normalize NFC", () =>
   assert.deepEqual(findMarkdownAnchor(slugBody, nfd + "-a"), { from: body.lastIndexOf("##"), to: slugBody.length });
 });
 
-function renderSummary(source, onChange) {
-  let field;
+function renderProperties(source, onChange) {
+  const fields = new Map();
   function findField(element) {
     if (!isValidElement(element)) return;
-    if (element.props["aria-label"] === "summary") field = element;
+    const label = element.props["aria-label"];
+    if (label) fields.set(label, element);
     Children.forEach(element.props.children, findField);
   }
   function PropertiesUnderTest() {
@@ -78,25 +80,68 @@ function renderSummary(source, onChange) {
     return properties;
   }
   const markup = renderToStaticMarkup(createElement(PropertiesUnderTest));
-  return { markup, field };
+  return { markup, fields };
 }
+
+test("multiline list entries keep their boundaries and original line endings", (context) => {
+  for (const newline of ["\r", "\n", "\r\n"]) {
+    const first = "One" + newline + "Two";
+    const source = "items: " + JSON.stringify([first, "Three"]);
+    const onChange = context.mock.fn();
+    const { fields } = renderProperties(source, onChange);
+    for (const [label, value] of [["items 1", "One\nTwo"], ["items 2", "Three"]]) {
+      const field = fields.get(label);
+      assert.equal(field.type, "textarea");
+      field.props.onBlur({ target: { value } });
+    }
+    assert.equal(onChange.mock.callCount(), 0);
+    fields.get("items 2").props.onBlur({ target: { value: "Four" } });
+    assert.equal(onChange.mock.callCount(), 1);
+    assert.deepEqual(parse(onChange.mock.calls[0].arguments[0]).items, [first, "Four"]);
+    const { markup } = renderProperties(source);
+    assert.match(markup, /<li class="[^"]*whitespace-pre-wrap break-words[^"]*">One\nTwo<\/li>/);
+    assert.doesNotMatch(markup, /<textarea/);
+  }
+});
+
+test("multiline list controls add and remove individual entries", () => {
+  let source = 'items: ["One\\rTwo", "Three"]';
+  const update = (next) => { source = next; };
+  renderProperties(source, update).fields.get("itemsに項目を追加").props.onClick();
+  assert.deepEqual(parse(source).items, ["One\rTwo", "Three", ""]);
+  renderProperties(source, update).fields.get("items 2を削除").props.onClick();
+  assert.deepEqual(parse(source).items, ["One\rTwo", ""]);
+});
+
+test("unchanged single-line lists preserve spaces and empty entries on blur", (context) => {
+  const onChange = context.mock.fn();
+  for (const items of [[" a ", "Three"], ["One", "", "Three"]]) {
+    const { fields } = renderProperties("items: " + JSON.stringify(items), onChange);
+    const field = fields.get("items");
+    assert.equal(field.type, "textarea");
+    assert.equal(field.props.defaultValue, items.join("\n"));
+    field.props.onBlur({ target: { value: items.join("\n") } });
+    assert.equal(onChange.mock.callCount(), 0);
+  }
+});
 
 test("quoted YAML line endings survive an unchanged blur and remain visible in read mode", (context) => {
   const onChange = context.mock.fn();
   for (const newline of ["\\r\\n", "\\r"]) {
     const source = 'summary: "First' + newline + 'Second"';
-    const { field } = renderSummary(source, onChange);
+    const field = renderProperties(source, onChange).fields.get("summary");
     assert.equal(field.type, "textarea");
     field.props.onBlur({ target: { value: "First\nSecond" } });
     assert.equal(onChange.mock.callCount(), 0);
-    assert.match(renderSummary(source).markup, /<span class="[^"]*whitespace-pre-wrap[^"]*">First\nSecond<\/span>/);
+    assert.match(renderProperties(source).markup, /<span class="[^"]*whitespace-pre-wrap[^"]*">First\nSecond<\/span>/);
   }
 });
 
 test("multiline YAML properties keep line breaks and only save edits on blur", (context) => {
   const onChange = context.mock.fn();
   const source = "summary: |\n  First line\n  Second line\n";
-  const { markup, field } = renderSummary(source, onChange);
+  const { markup, fields } = renderProperties(source, onChange);
+  const field = fields.get("summary");
   assert.match(markup, /<textarea[^>]*aria-label="summary"[^>]*>First line\nSecond line\n<\/textarea>/);
   field.props.onBlur({ target: { value: field.props.defaultValue } });
   assert.equal(onChange.mock.callCount(), 0);
