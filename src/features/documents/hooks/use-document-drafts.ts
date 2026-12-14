@@ -4,6 +4,21 @@ import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
   purgeDocumentDrafts, removeDocumentDraft, stopWarningAboutMemoryDrafts, writeDocumentDraft } from "@/lib/document-draft-storage";
 import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
+import { loadedDocument } from "./use-document-contents";
+
+export function matchesLoadedDocument(current: DocumentContent, baseline?: DocumentListing) {
+  const loaded = baseline && loadedDocument(baseline);
+  return current.title.trim() === loaded?.title && current.body === loaded?.body;
+}
+
+export function tryPurgeDocumentDrafts(ownerId: string, id: string) {
+  try {
+    purgeDocumentDrafts(ownerId, id);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 type Draft = DocumentContent & { revision: number };
 type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
@@ -298,7 +313,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
         const current = previous.drafts[id];
         if (!current) return previous;
         const errors = { ...previous.errors };
-        if (rejected && current.title.trim() === baseline?.title && current.body === baseline?.body) {
+        if (rejected && matchesLoadedDocument(current, baseline)) {
           const drafts = { ...previous.drafts };
           delete drafts[id];
           delete errors[id];
@@ -370,11 +385,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
       delete remaining[id];
       return remaining;
     });
-    try {
-      purgeDocumentDrafts(ownerId, id);
-    } catch {
-      setRecoveryError(true);
-    }
+    return tryPurgeDocumentDrafts(ownerId, id);
   }
 
   return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired: sessionExpired || sessionChanged };

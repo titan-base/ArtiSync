@@ -5,11 +5,18 @@ import { DocumentActions } from "./document-actions";
 import { DocumentEditor } from "./document-editor";
 import { MarkdownPreview } from "./markdown-preview";
 
-export function DocumentPane({ entry, draft, conflict, error, saving, deleting, recovery, renameRequest, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
+export function DocumentSyncError({ error, retry }: { error: string; retry: () => void }) {
+  return <p role="alert" className="px-4 py-3 text-sm text-rose-700">
+    {error}<button type="button" className="ml-2 underline" onClick={retry}>再試行</button>
+  </p>;
+}
+
+export function DocumentPane({ entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
   conflict?: DocumentEntry;
   error?: string;
+  syncError?: ReactNode;
   saving: boolean;
   deleting: boolean;
   recovery?: ReactNode;
@@ -42,6 +49,7 @@ export function DocumentPane({ entry, draft, conflict, error, saving, deleting, 
           onRename={() => { setReadingView(undefined); onRename(); }} />
         {onClose && <button type="button" onClick={onClose} className="rounded-lg px-2 py-2 text-sm text-violet-700 hover:bg-violet-100">右の文書を閉じる</button>}
       </header>
+      {syncError}
       <div inert={deleting} className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-24">
         {recovery}
         {error && <p role="alert" className="px-4 py-3 text-sm text-rose-700">{error}</p>}

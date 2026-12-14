@@ -11,7 +11,7 @@ import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-em
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/obsidian-markdown";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
-import { DocumentPane } from "./document-pane";
+import { DocumentPane, DocumentSyncError } from "./document-pane";
 import { DocumentHistory } from "./document-history";
 import { DocumentRecovery } from "./document-recovery";
 import { DocumentPlacementForm, type PlacementTarget } from "./document-placement-form";
@@ -263,6 +263,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       {openLoad.error && <button type="button" className="mt-2 underline" onClick={openLoad.retry}>再試行</button>}
     </div>;
     return <DocumentPane key={target.id} entry={loadedTarget} draft={drafts[target.id]} conflict={conflicts[target.id]} error={errors[target.id]}
+      syncError={needsDocumentBody(target) && openLoad.error && <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />}
       saving={savingIds.has(target.id)} deleting={deletingId === target.id}
       recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
         <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
@@ -340,7 +341,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
         window.history.replaceState(null, "", rightEntry ? entryPath(rightEntry.id) : folderPath(target.folderId));
       }
       setRightId((previous) => previous === target.id || previous === rightEntry?.id && entry?.id === target.id ? undefined : previous);
-      purgeDrafts(target.id);
+      if (!purgeDrafts(target.id)) {
+        setActionError("文書を削除しましたが、このブラウザーに保存された下書きを消去できなかった可能性があります。");
+      }
       setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => id !== target.id) }));
       setPinnedTabs((previous) => previous.filter((id) => id !== target.id));
       setWikiAnchor((previous) => previous?.id === target.id ? undefined : previous);
@@ -404,7 +407,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
             if (vault) setFolders((previous) => previous.some((item) => item.id === vault.id)
               ? previous.map((item) => item.id === vault.id ? vault : item)
               : [...previous, vault]);
-            setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored]);
+            setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored].sort((a, b) => a.position - b.position));
           }} />
         </VaultPicker>
       ) : isMissing ? (
@@ -490,7 +493,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
                   markRemoteReplacement(restored.id);
                   updateEntry(restored);
                 }} />}
-              {((sideView !== "pdf" && sideEntry.body === undefined) || (sideView === "backlinks" || vaultPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
+              {sideView !== "pdf" && needsDocumentBody(sideEntry) && openLoad.error
+                ? <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />
+                : ((sideView !== "pdf" && sideEntry.body === undefined) || (sideView === "backlinks" || vaultPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
                 {searchError && <button type="button" className="ml-2 underline" onClick={() => { openLoad.retry(); workspaceLoad.retry(); }}>再試行</button>}
               </p>}
             </DocumentSidePanel>
