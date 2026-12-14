@@ -264,18 +264,33 @@ export function documentOutgoingLinks(source: string) {
 export function unlinkedMentionFinder(body: string) {
   const start = markdownFrontMatter(body)?.[0].length ?? 0;
   const excluded: [number, number][] = [];
-  readingParser.parse(body.slice(start)).iterate({ enter({ name, from, to }) {
-    if (["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "MarkdownComment"].includes(name)) {
-      excluded.push([start + from, start + to]);
+  const codeBlocks: [number, number][] = [];
+  const source = body.slice(start);
+  readingParser.parse(source).iterate({ enter({ name, from, to }) {
+    const isCodeBlock = name === "FencedCode" || name === "CodeBlock";
+    if (isCodeBlock || ["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "URL", "InlineMath", "InlineCode", "MarkdownComment"].includes(name)) {
+      const range: [number, number] = [start + from, start + to];
+      excluded.push(range);
+      if (isCodeBlock) codeBlocks.push(range);
       return false;
     }
   } });
+  const overlaps = (ranges: [number, number][], from: number, to: number) =>
+    ranges.some(([begin, end]) => begin < to && end > from);
+  const blockMath = /^ {0,3}\$\$[ \t]*(?:\r?\n([\s\S]*?)^ {0,3}\$\$|([^$\r\n]+)\$\$)[ \t]*(?=\r?\n|$)/gm;
+  for (let match; (match = blockMath.exec(source));) {
+    const from = start + match.index;
+    const to = from + match[0].length;
+    // A delimiter inside a code fence must not consume the next real opening delimiter.
+    if (overlaps(codeBlocks, from, to)) blockMath.lastIndex = match.index + 1;
+    else excluded.push([from, to]);
+  }
   return (title: string) => {
     if (!title || /[\[\]|#\n]/.test(title)) return;
     const boundary = /^[A-Za-z0-9_-]+$/.test(title);
     for (let from = body.indexOf(title, start); from >= 0; from = body.indexOf(title, from + title.length)) {
       const to = from + title.length;
-      if (excluded.some(([begin, end]) => begin < to && end > from)) continue;
+      if (overlaps(excluded, from, to)) continue;
       if (boundary && /[A-Za-z0-9_-]/.test((body[from - 1] ?? "") + (body[to] ?? ""))) continue;
       if (body[from - 1] === "\\") continue;
       return { from, to };
