@@ -17,6 +17,20 @@ async function lockPlacement(tx: Transaction, ownerId: string) {
   await tx.select({ id: user.id }).from(user).where(eq(user.id, ownerId)).for("no key update");
 }
 
+async function insertFolder(tx: Transaction, ownerId: string, name: string, parentId: string | null = null) {
+  const [{ position }] = await tx.select({ position: sql<number>`coalesce(max(${documentFolders.position}), -1) + 1` })
+    .from(documentFolders).where(and(eq(folderOwner, ownerId),
+      parentId === null ? isNull(documentFolders.parentId) : eq(documentFolders.parentId, parentId)));
+  const [folder] = await tx.insert(documentFolders).values({ ownerId, name, parentId, position }).returning(folderFields);
+  return folder;
+}
+
+async function nextDocumentPosition(tx: Transaction, ownerId: string, folderId: string) {
+  const [{ position }] = await tx.select({ position: sql<number>`coalesce(max(${documents.position}), -1) + 1` })
+    .from(documents).where(and(eq(documentOwner, ownerId), eq(documents.folderId, folderId), isNull(deletedAt)));
+  return position;
+}
+
 export const personalDocuments: PersonalDocumentRepository = {
   async list(ownerId: string) {
     return db.transaction(async (tx) => {
@@ -36,8 +50,7 @@ export const personalDocuments: PersonalDocumentRepository = {
   async createVault(ownerId: string, name: string) {
     return db.transaction(async (tx) => {
       await lockPlacement(tx, ownerId);
-      const [vault] = await tx.insert(documentFolders).values({ ownerId, name }).returning(folderFields);
-      return vault;
+      return insertFolder(tx, ownerId, name);
     });
   },
 
@@ -47,8 +60,7 @@ export const personalDocuments: PersonalDocumentRepository = {
       const [parent] = await tx.select({ id: documentFolders.id }).from(documentFolders)
         .where(and(eq(folderOwner, ownerId), eq(documentFolders.id, parentId)));
       if (!parent) return null;
-      const [folder] = await tx.insert(documentFolders).values({ ownerId, parentId, name }).returning(folderFields);
-      return folder;
+      return insertFolder(tx, ownerId, name, parentId);
     });
   },
 
@@ -125,7 +137,8 @@ function documentTransaction(tx: Transaction, ownerId: string): DocumentTransact
     },
 
     async insertDocument(folderId, title) {
-      const [entry] = await tx.insert(documents).values({ ownerId, folderId, title }).returning(documentFields);
+      const position = await nextDocumentPosition(tx, ownerId, folderId);
+      const [entry] = await tx.insert(documents).values({ ownerId, folderId, title, position }).returning(documentFields);
       return entry;
     },
 
@@ -167,8 +180,7 @@ function documentTransaction(tx: Transaction, ownerId: string): DocumentTransact
     },
 
     async createRootFolder(name) {
-      const [folder] = await tx.insert(documentFolders).values({ ownerId, name }).returning(folderFields);
-      return folder;
+      return insertFolder(tx, ownerId, name);
     },
 
     async lockRootFolder(id) {
@@ -178,7 +190,7 @@ function documentTransaction(tx: Transaction, ownerId: string): DocumentTransact
     },
 
     async markRestored(id, vaultId) {
-      const [entry] = await tx.update(documents).set({ deletedAt: null, ...(vaultId ? { folderId: vaultId, position: 0 } : {}) })
+      const [entry] = await tx.update(documents).set({ deletedAt: null, ...(vaultId ? { folderId: vaultId, position: await nextDocumentPosition(tx, ownerId, vaultId) } : {}) })
         .where(deletedDocument(id)).returning(documentFields);
       return entry;
     },
