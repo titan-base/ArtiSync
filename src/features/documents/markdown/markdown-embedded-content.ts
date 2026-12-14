@@ -1,11 +1,11 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
-import { markdownFrontMatter, matchWikiDocuments } from "./obsidian-markdown";
+import { markdownFrontMatter, matchWikiDocuments } from "./markdown-extensions";
 
 export type EmbeddedDocument = Pick<DocumentEntry, "id" | "title" | "body">;
 export type EmbedCandidate = Pick<DocumentListing, "id" | "title" | "body">;
 
-export { markdownFrontMatter } from "./obsidian-markdown";
+export { markdownFrontMatter } from "./markdown-extensions";
 
 export function embeddedWikiTarget(title: string, target: string) {
   return target.startsWith("#") ? title + target : target;

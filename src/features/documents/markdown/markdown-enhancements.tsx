@@ -6,7 +6,7 @@ import { MarkdownPreview } from "../components/markdown-preview";
 import { MarkdownProperties } from "../components/markdown-properties";
 import { MathPreview, MermaidPreview } from "../components/markdown-renderers";
 import { embeddedWikiTarget, markdownFrontMatter } from "./markdown-embedded-content";
-import { splitWikiLabel } from "./obsidian-markdown";
+import { splitWikiLabel } from "./markdown-extensions";
 
 export type EmbedContent = { title: string; body: string };
 type EmbedResolver = (target: string, source: string) => EmbedContent | undefined;

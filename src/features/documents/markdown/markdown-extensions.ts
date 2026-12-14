@@ -4,16 +4,16 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 type MarkdownExtension = NonNullable<NonNullable<Parameters<typeof markdown>[0]>["extensions"]>;
 
 const inlineSyntax = [
-  { name: "ObsidianHighlight", delimiter: "==", marker: "=" },
-  { name: "ObsidianComment", delimiter: "%%", marker: "%" },
+  { name: "MarkdownHighlight", delimiter: "==", marker: "=" },
+  { name: "MarkdownComment", delimiter: "%%", marker: "%" },
   { name: "WikiLink", delimiter: "]]", marker: "[[" },
   { name: "WikiEmbed", delimiter: "]]", marker: "![[" },
 ] as const;
 
-export const obsidianMarkdown: MarkdownExtension = {
-  defineNodes: [...inlineSyntax.map(({ name }) => name), "ObsidianMark", "InlineMath"],
+export const markdownExtensions: MarkdownExtension = {
+  defineNodes: [...inlineSyntax.map(({ name }) => name), "ExtensionMark", "InlineMath"],
   parseBlock: [{
-    name: "ObsidianTask",
+    name: "ExtendedTask",
     after: "TaskList",
     leaf(context, leaf) {
       const marker = /^\[[^\]\r\n]\](?=[ \t]|$)/u.exec(leaf.content)?.[0];
@@ -31,7 +31,7 @@ export const obsidianMarkdown: MarkdownExtension = {
     },
   }],
   parseInline: [{
-    name: "ObsidianMath",
+    name: "MarkdownInlineMath",
     before: "Emphasis",
     parse(context, next, pos) {
       if (next !== 36 || context.char(pos - 1) === 36 || context.char(pos + 1) === 36) return -1;
@@ -40,7 +40,7 @@ export const obsidianMarkdown: MarkdownExtension = {
       return context.addElement(context.elt("InlineMath", pos, pos + match[0].length));
     },
   }, {
-    name: "ObsidianInline",
+    name: "MarkdownInlineExtension",
     before: "Link",
     parse(context, next, pos) {
       if (next !== 61 && next !== 37 && next !== 91 && next !== 33) return -1;
@@ -58,15 +58,15 @@ export const obsidianMarkdown: MarkdownExtension = {
         ? remainder.slice(0, close).indexOf("|") : -1;
       const visibleFrom = alias >= 0 ? pos + size + alias + 1 : pos + size;
       const marks = [
-        context.elt("ObsidianMark", pos, visibleFrom),
-        context.elt("ObsidianMark", end - opening.delimiter.length, end),
+        context.elt("ExtensionMark", pos, visibleFrom),
+        context.elt("ExtensionMark", end - opening.delimiter.length, end),
       ];
-      return context.addElement(context.elt(opening.name, pos, end, opening.name === "ObsidianComment" ? [] : marks));
+      return context.addElement(context.elt(opening.name, pos, end, opening.name === "MarkdownComment" ? [] : marks));
     },
   }],
 };
 
-const readingParser = markdown({ base: markdownLanguage, extensions: obsidianMarkdown, completeHTMLTags: false }).language.parser;
+const readingParser = markdown({ base: markdownLanguage, extensions: markdownExtensions, completeHTMLTags: false }).language.parser;
 
 export function splitWikiLabel(source: string) {
   const [target, ...alias] = source.split(/\\?\|/);
@@ -265,7 +265,7 @@ export function unlinkedMentionFinder(body: string) {
   const start = markdownFrontMatter(body)?.[0].length ?? 0;
   const excluded: [number, number][] = [];
   readingParser.parse(body.slice(start)).iterate({ enter({ name, from, to }) {
-    if (["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "ObsidianComment"].includes(name)) {
+    if (["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "InlineCode", "FencedCode", "CodeBlock", "MarkdownComment"].includes(name)) {
       excluded.push([start + from, start + to]);
       return false;
     }
@@ -288,7 +288,7 @@ export function withoutMarkdownComments(body: string) {
   let previous = 0;
   readingParser.parse(body).iterate({
     enter({ name, from, to }) {
-      if (name !== "ObsidianComment") return;
+      if (name !== "MarkdownComment") return;
       result += body.slice(previous, from);
       previous = to;
       return false;

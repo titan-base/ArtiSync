@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
 import { entryPath } from "../navigation/document-navigation";
-import { matchWikiDocuments, wikiLinkTargets } from "../markdown/obsidian-markdown";
+import { matchWikiDocuments, wikiLinkTargets } from "../markdown/markdown-extensions";
 import { DocumentLink } from "./document-link";
 
 export function DocumentBacklinks({ current, entries }: { current: DocumentSummary; entries: DocumentListing[] }) {

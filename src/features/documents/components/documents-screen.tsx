@@ -8,7 +8,7 @@ import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds
 import { requestDocuments } from "../api/documents-api";
 import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
-import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/obsidian-markdown";
+import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/markdown-extensions";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
 import { DocumentPane, DocumentSyncError } from "./document-pane";

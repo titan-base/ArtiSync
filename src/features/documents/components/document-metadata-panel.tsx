@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { DocumentListing } from "@/server/domain/documents/documents";
 import { documentMetadata } from "../markdown/document-metadata";
 import { entryPath } from "../navigation/document-navigation";
-import { documentOutgoingLinks, unlinkedMentionFinder } from "../markdown/obsidian-markdown";
+import { documentOutgoingLinks, unlinkedMentionFinder } from "../markdown/markdown-extensions";
 import { DocumentLink } from "./document-link";
 
 export function DocumentOutgoingLinks({ id, body, entries, onOpen, onChange }: {

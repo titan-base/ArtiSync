@@ -20,7 +20,7 @@ const { markdownEnhancements } = await import("../src/features/documents/markdow
 const { MarkdownTableCellPreview } = await import("../src/features/documents/components/markdown-table-cell-preview.tsx");
 const { handleTableCellClick, markdownTablePreview } = await import("../src/features/documents/markdown/table/markdown-table-preview.ts");
 const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
-const { obsidianMarkdown } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
+const { markdownExtensions } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
 const { documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
@@ -55,7 +55,7 @@ test("unparsed trailing definitions resolve in the first table and live paragrap
   const doc = "---\n[ref]: https://hidden.test\n---\n\n| [cell][ref] |\n| --- |\n\n[body][ref]\n\n" +
     "paragraph\n\n".repeat(12000) + "[ref]: https://example.test";
   const state = EditorState.create({
-    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions, markdownDecorations],
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions }), extensions, markdownDecorations],
   });
   assert.ok(syntaxTree(state).length < state.doc.length);
   const widget = state.field(extensions[0]).decorations.iter().value.spec.widget;
@@ -232,7 +232,7 @@ test("anchor lookup skips YAML and keeps offsets into the original Markdown", ()
 test("live preview omits math blocks overlapping fenced code or containing multiple delimiters on one line", () => {
   const extensions = markdownEnhancements(() => undefined, () => false);
   const getMath = (doc) => EditorState.create({
-    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions }), extensions],
   }).field(extensions[0]).items.filter((item) => item.kind === "math" && item.block).map((item) => item.source);
 
   assert.deepEqual(getMath("$$\na\n" + "\x60\x60\x60text\nexample\n\x60\x60\x60" + "\nb\n$$"), []);
@@ -281,7 +281,7 @@ test("table clicks finish the active cell before opening a link or editing", () 
 });
 
 function liveLinkAttributes(doc, to = doc.length) {
-  const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })] });
+  const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions })] });
   const decorations = markdownDecorations.create({ state, viewport: { from: 0, to }, hasFocus: false }).decorations;
   const attrs = [];
   for (let cursor = decorations.iter(); cursor.value; cursor.next()) {
@@ -320,7 +320,7 @@ test("live table previews skip tables inside the YAML front matter", () => {
   const extensions = markdownTablePreview();
   const doc = "---\n\n| Hidden |\n| --- |\n\n---\n\n| Visible |\n| --- |";
   const state = EditorState.create({
-    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions }), extensions],
   });
   const tables = state.field(extensions[0]).decorations.iter();
   assert.equal(tables.from, doc.indexOf("| Visible |"));
@@ -332,7 +332,7 @@ test("table links follow document references and update when only the definition
   const extensions = markdownTablePreview();
   const doc = "---\n[site]: https://hidden.test\n---\n\n| [x][SITE] |\n| --- |\n\n[site]: https://example.test";
   const state = EditorState.create({
-    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions],
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions }), extensions],
   });
   const widget = (state) => state.field(extensions[0]).decorations.iter().value.spec.widget;
   const render = (item) => renderToStaticMarkup(createElement(MarkdownTableCellPreview, {
@@ -514,7 +514,7 @@ test("active task markers stay editable and active block styles remain visible",
   const state = EditorState.create({
     doc,
     selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(doc.indexOf("> Text")), EditorSelection.cursor(doc.indexOf("code"))]),
-    extensions: [EditorState.allowMultipleSelections.of(true), markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), markdownDecorations],
+    extensions: [EditorState.allowMultipleSelections.of(true), markdown({ base: markdownLanguage, extensions: markdownExtensions }), markdownDecorations],
   });
   assert.ok(syntaxTree(state).length);
   const view = { state, visibleRanges: [{ from: 0, to: doc.length }], viewport: { from: 0, to: doc.length }, hasFocus: true };

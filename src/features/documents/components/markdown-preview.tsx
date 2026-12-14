@@ -6,7 +6,7 @@ import { MathPreview, MermaidPreview } from "./markdown-renderers";
 import { MarkdownProperties } from "./markdown-properties";
 import { embeddedWikiTarget, markdownFrontMatter, resolveEmbed, type EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
-import { markdownLinkToWikiTarget, previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/obsidian-markdown";
+import { markdownLinkToWikiTarget, previewWikiEmbedPrefix, withPreviewWikiLinks, withoutMarkdownComments } from "../markdown/markdown-extensions";
 import type { Root, RootContent } from "hast";
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
 

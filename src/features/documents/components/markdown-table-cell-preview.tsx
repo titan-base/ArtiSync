@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { liveLinkHint } from "../markdown/markdown-decorations";
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
-import { markdownLinkToWikiTarget, markdownLinkUrl, normalizeLinkLabel, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/obsidian-markdown";
+import { markdownLinkToWikiTarget, markdownLinkUrl, normalizeLinkLabel, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/markdown-extensions";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
 
 function onlyTables() {

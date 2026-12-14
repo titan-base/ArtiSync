@@ -10,7 +10,7 @@ import { markdownEnhancements, refreshMarkdownEmbeds } from "../markdown/markdow
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
 import { canEditMarkdownTable, editMarkdownTable, type TableAction } from "../markdown/table/markdown-table";
 import { markdownTablePreview } from "../markdown/table/markdown-table-preview";
-import { obsidianMarkdown } from "../markdown/obsidian-markdown";
+import { markdownExtensions } from "../markdown/markdown-extensions";
 import { MarkdownToolbar, formatSelection, primaryTools, type MarkdownTool } from "./markdown-toolbar";
 import { MarkdownTableMenu } from "./markdown-table-menu";
 import { MarkdownNavigation } from "./markdown-navigation";
@@ -228,7 +228,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
         doc: initialBody.current,
         extensions: [
           history(),
-          markdown({ base: markdownLanguage, extensions: obsidianMarkdown, completeHTMLTags: false }),
+          markdown({ base: markdownLanguage, extensions: markdownExtensions, completeHTMLTags: false }),
           keymap.of([
             { key: "ArrowDown", run: (view) => moveToSkippedLine(view, 1), shift: (view) => moveToSkippedLine(view, 1, true) },
             { key: "ArrowUp", run: (view) => moveToSkippedLine(view, -1), shift: (view) => moveToSkippedLine(view, -1, true) },

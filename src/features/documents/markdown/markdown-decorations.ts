@@ -3,7 +3,7 @@ import type { Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import { TaskCheckbox } from "./markdown-task-checkbox";
 import { markdownFrontMatter } from "./markdown-embedded-content";
-import { markdownLinkResolver, markdownLinkToWikiTarget, resolveDocumentReferences, splitWikiLabel } from "./obsidian-markdown";
+import { markdownLinkResolver, markdownLinkToWikiTarget, resolveDocumentReferences, splitWikiLabel } from "./markdown-extensions";
 import { sanitizeMarkdownUrl } from "./markdown-url";
 
 export const liveLinkHint = "Ctrl / ⌘ + クリックで開く";
@@ -19,11 +19,11 @@ const lineStyles: Record<string, string> = {
 const inlineStyles: Record<string, string> = {
   StrongEmphasis: "md-strong", Emphasis: "md-emphasis", Strikethrough: "md-strike",
   InlineCode: "md-inline-code", Link: "md-link", Image: "md-image",
-  ObsidianHighlight: "md-highlight", WikiLink: "md-link", WikiEmbed: "md-image",
-  ObsidianComment: "md-comment",
+  MarkdownHighlight: "md-highlight", WikiLink: "md-link", WikiEmbed: "md-image",
+  MarkdownComment: "md-comment",
 };
 
-const hiddenMarks = new Set(["EmphasisMark", "StrikethroughMark", "CodeMark", "CodeInfo", "LinkMark", "LinkTitle", "HeaderMark", "QuoteMark", "ObsidianMark"]);
+const hiddenMarks = new Set(["EmphasisMark", "StrikethroughMark", "CodeMark", "CodeInfo", "LinkMark", "LinkTitle", "HeaderMark", "QuoteMark", "ExtensionMark"]);
 const hidden = Decoration.replace({});
 
 function textColumns(text: string) {

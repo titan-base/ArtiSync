@@ -4,7 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { markdownFrontMatter, resolveDocumentReferences } from "../obsidian-markdown";
+import { markdownFrontMatter, resolveDocumentReferences } from "../markdown-extensions";
 import { sanitizeMarkdownUrl } from "../markdown-url";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";

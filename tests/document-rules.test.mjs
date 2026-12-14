@@ -10,7 +10,7 @@ const { calculateDocumentMove } = await import("../src/server/domain/documents/d
 const { markdownTextChange, rebaseMarkdownTextChange } = await import("../src/features/documents/markdown/markdown-text-change.ts");
 const { updateMarkdownProperty } = await import("../src/features/documents/markdown/markdown-property.ts");
 const { sanitizeMarkdownUrl } = await import("../src/features/documents/markdown/markdown-url.ts");
-const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, obsidianMarkdown, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/obsidian-markdown.ts");
+const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, markdownExtensions, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } = await import("../src/features/documents/markdown/table/markdown-table.ts");
 hooks.deregister();
 
@@ -52,7 +52,7 @@ test("relative Markdown links contribute document backlink targets", () => {
 
 test("Wiki aliases use the first pipe and keep remaining pipes in the label", () => {
   const source = "[[Doc|A|B]]";
-  const parser = markdown({ base: markdownLanguage, extensions: obsidianMarkdown }).language.parser;
+  const parser = markdown({ base: markdownLanguage, extensions: markdownExtensions }).language.parser;
   const link = parser.parse(source).topNode.firstChild.getChild("WikiLink");
   const mark = link.firstChild;
   assert.equal(source.slice(mark.to, link.lastChild.from), "A|B");
@@ -122,7 +122,7 @@ test("Wiki targets prefer exact titles before matching without the extension", (
 test("typing a trailing backslash into a blank cell preserves both columns during continued editing", () => {
   let state = EditorState.create({
     doc: "| First | Second |\n| --- | --- |\n| | B |",
-    extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
+    extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions })],
   });
   const rows = () => readMarkdownTable(state, syntaxTree(state).topNode.firstChild).rows;
   let { from, to } = rows()[1][0];
@@ -179,7 +179,7 @@ test("a table edit respects the current position after text is inserted before t
   const prefix = "追加した段落\n\n";
   const state = EditorState.create({
     doc: prefix + "| Title | Value |\n| --- | --- |\n| A | B |",
-    extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
+    extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions })],
   });
   const tree = ensureSyntaxTree(state, state.doc.length, 5000);
   assert.ok(tree);

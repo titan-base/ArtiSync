@@ -1,7 +1,7 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import { markdownFrontMatter } from "./markdown-embedded-content";
-import { withoutMarkdownComments } from "./obsidian-markdown";
+import { withoutMarkdownComments } from "./markdown-extensions";
 
 export function documentMetadata(body: string) {
   const frontMatter = markdownFrontMatter(body);
