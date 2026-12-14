@@ -3,7 +3,7 @@ import type { Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import { TaskCheckbox } from "./markdown-task-checkbox";
 import { markdownFrontMatter } from "./markdown-embedded-content";
-import { markdownLinkResolver, markdownLinkToWikiTarget, splitWikiLabel } from "./obsidian-markdown";
+import { markdownLinkResolver, markdownLinkToWikiTarget, resolveDocumentReferences, splitWikiLabel } from "./obsidian-markdown";
 import { sanitizeMarkdownUrl } from "./markdown-url";
 
 export const liveLinkHint = "Ctrl / ⌘ + クリックで開く";
@@ -137,7 +137,7 @@ export function buildMarkdownDecorations(view: EditorView) {
               const target = splitWikiLabel(doc.sliceString(from + 2, to - 2)).target;
               if (target) attributes = { "data-wiki-target": target, title: liveLinkHint };
             } else if (name === "Link") {
-              resolveLink ??= markdownLinkResolver(doc.toString(), tree, frontMatterEnd);
+              resolveLink ??= markdownLinkResolver(doc.toString(), tree, resolveDocumentReferences(doc, tree, frontMatterEnd).references);
               const safe = sanitizeMarkdownUrl(resolveLink(node) ?? "");
               if (/^https?:\/\//i.test(safe)) {
                 attributes = { "data-external-href": safe, title: liveLinkHint };

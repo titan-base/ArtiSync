@@ -1,3 +1,4 @@
+import type { Text } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 
 type MarkdownExtension = NonNullable<NonNullable<Parameters<typeof markdown>[0]>["extensions"]>;
@@ -131,7 +132,7 @@ export function markdownFrontMatter(body: string) {
   return /^---[ \t]*\r?\n((?:[^\n]*\n)*?)---[ \t]*(?=\r?\n|$)/.exec(body);
 }
 
-function markdownLinkUrl(source: string) {
+export function markdownLinkUrl(source: string) {
   return source.replace(/^<([^<>]*)>$/, "$1");
 }
 
@@ -158,8 +159,27 @@ export function markdownReferences(body: string, tree: ReadingTree, from = 0) {
   return references;
 }
 
-export function markdownLinkResolver(body: string, tree: ReadingTree, from = 0) {
-  const references = markdownReferences(body, tree, from);
+type DocumentReferences = { references: ReadonlyMap<string, string>; key: string; parsedTo: number };
+const referenceCache = new WeakMap<Text, DocumentReferences>();
+
+export function resolveDocumentReferences(doc: Text, tree: ReadingTree, frontMatterEnd: number) {
+  const cached = referenceCache.get(doc);
+  if (cached && cached.parsedTo >= tree.length) return cached;
+
+  const body = doc.toString();
+  // CodeMirror may stop parsing far before the last definition.
+  const parseAll = tree.length < doc.length &&
+    /^[ \t]{0,3}\[[^\n\]]+\]:/m.test(body.slice(Math.max(frontMatterEnd, tree.length - 1)));
+  const source = parseAll ? body.slice(frontMatterEnd) : body;
+  const references = parseAll
+    ? markdownReferences(source, readingParser.parse(source), 0)
+    : markdownReferences(body, tree, frontMatterEnd);
+  const result = { references, key: JSON.stringify([...references]), parsedTo: parseAll ? doc.length : tree.length };
+  referenceCache.set(doc, result);
+  return result;
+}
+
+export function markdownLinkResolver(body: string, tree: ReadingTree, references: ReadonlyMap<string, string> = markdownReferences(body, tree)) {
   return (node: ReadingNode) => {
     const url = node.getChild("URL");
     if (url) return markdownLinkUrl(body.slice(url.from, url.to));

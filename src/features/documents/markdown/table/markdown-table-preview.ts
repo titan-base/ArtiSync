@@ -4,7 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { createElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { markdownFrontMatter, markdownReferences } from "../obsidian-markdown";
+import { markdownFrontMatter, resolveDocumentReferences } from "../obsidian-markdown";
 import { sanitizeMarkdownUrl } from "../markdown-url";
 import { MarkdownTableCellPreview } from "../../components/markdown-table-cell-preview";
 import { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable, type MarkdownTable, type TableAction } from "./markdown-table";
@@ -319,18 +319,14 @@ class TablePreview extends WidgetType {
 function previews(state: EditorState, focused: boolean) {
   const ranges = [];
   const body = state.doc.toString();
-  let references: Map<string, string> | undefined;
-  let referenceKey = "";
+  const tree = syntaxTree(state);
   const frontMatterEnd = markdownFrontMatter(body)?.[0].length ?? 0;
-  for (let node = syntaxTree(state).topNode.firstChild; node; node = node.nextSibling) {
+  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
     if (node.name !== "Table" || node.from < frontMatterEnd) continue;
     if (focused && state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from)) continue;
     const table = readMarkdownTable(state, node);
     if (!table?.alignment.length) continue;
-    if (!references) {
-      references = markdownReferences(body, syntaxTree(state), frontMatterEnd);
-      referenceKey = JSON.stringify([...references]);
-    }
+    const { references, key: referenceKey } = resolveDocumentReferences(state.doc, tree, frontMatterEnd);
     ranges.push(Decoration.replace({
       block: true,
       widget: new TablePreview(table, state.sliceDoc(table.from, table.to), references, referenceKey),

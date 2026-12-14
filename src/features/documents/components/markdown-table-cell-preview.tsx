@@ -1,9 +1,16 @@
+import type { Root } from "hast";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { liveLinkHint } from "../markdown/markdown-decorations";
 import { sanitizeMarkdownUrl } from "../markdown/markdown-url";
-import { markdownLinkToWikiTarget, normalizeLinkLabel, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/obsidian-markdown";
+import { markdownLinkToWikiTarget, markdownLinkUrl, normalizeLinkLabel, previewWikiEmbedPrefix, withoutMarkdownComments, withPreviewWikiLinks } from "../markdown/obsidian-markdown";
 import { markdownTableBreaks } from "../markdown/table/markdown-table-breaks";
+
+function onlyTables() {
+  return (tree: Root) => {
+    tree.children = tree.children.filter((node) => node.type === "element" && node.tagName === "table");
+  };
+}
 
 export function MarkdownTableCellPreview({ text, references }: {
   text: string;
@@ -14,15 +21,19 @@ export function MarkdownTableCellPreview({ text, references }: {
   const definitions = new Set<string>();
   if (references?.size) {
     for (const [label, name] of text.matchAll(/\[((?:\\.|[^\[\]\\])+)\]/g)) {
+      if (name.length > 999 || /[\r\n]/.test(name)) continue;
       const url = references.get(normalizeLinkLabel(name));
-      if (url) definitions.add(label + ": " + url);
+      if (!url) continue;
+      const safeUrl = sanitizeMarkdownUrl(markdownLinkUrl(url));
+      if (!safeUrl || /[<>]/.test(safeUrl)) continue;
+      definitions.add(`${label}: <${safeUrl}>`);
     }
   }
   return (
     <Markdown
       urlTransform={sanitizeMarkdownUrl}
       remarkPlugins={[remarkGfm]}
-      rehypePlugins={[markdownTableBreaks]}
+      rehypePlugins={[onlyTables, markdownTableBreaks]}
       components={{
         table: ({ children }) => children,
         thead: ({ children }) => children,
@@ -50,7 +61,7 @@ export function MarkdownTableCellPreview({ text, references }: {
         img: ({ alt }) => <span>{alt || "画像"}</span>,
       }}
     >
-      {withPreviewWikiLinks(withoutMarkdownComments(`| ${text} |\n| --- |`)) + "\n\n" + [...definitions].join("\n")}
+      {withPreviewWikiLinks(withoutMarkdownComments(`| ${text} |\n| --- |`)) + (definitions.size ? "\n\n" + [...definitions].join("\n\n") : "")}
     </Markdown>
   );
 }
