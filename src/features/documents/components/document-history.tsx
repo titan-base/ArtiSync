@@ -6,6 +6,12 @@ import { MarkdownPreview } from "./markdown-preview";
 
 const dateFormat = new Intl.DateTimeFormat("ja-JP", { dateStyle: "medium", timeStyle: "short" });
 
+export function historyRecordResult(recorded: boolean | undefined, message: string) {
+  return recorded === false
+    ? { message, error: "この版はすでに記録されています。" }
+    : { message: "", error: "" };
+}
+
 export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
@@ -146,7 +152,13 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
         setRecordError(data.error);
         return;
       }
-      setMessage("");
+      const result = historyRecordResult(data?.recorded, message);
+      if (result.error) {
+        refreshHistory();
+        setRecordError(result.error);
+        return;
+      }
+      setMessage(result.message);
       setActiveRevision(entry.revision);
       refreshHistory();
     } catch (failure) {
