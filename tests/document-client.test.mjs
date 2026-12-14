@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { undoDepth } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { Children, createElement, isValidElement } from "react";
+import { Children, createElement, isValidElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parse } from "yaml";
 
@@ -26,11 +28,106 @@ const { documentChangesTabId } = await import("../src/features/documents/api/doc
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { historyRecordResult } = await import("../src/features/documents/components/document-history.tsx");
-const { DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
+const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
+
+test("reading stays closed after consuming a rename or heading jump", () => {
+  for (const [prop, callback, request] of [
+    ["renameRequest", "onRenameConsumed", 1],
+    ["headingJump", "onHeadingJumpConsumed", { position: 8 }],
+  ]) {
+    const visibility = [];
+    function PaneUnderTest() {
+      const [step, setStep] = useState(0);
+      const [pending, setPending] = useState();
+      const pane = DocumentPane({
+        entry: { id: "doc", title: "Note", body: "" },
+        [prop]: pending,
+        [callback]: (value) => {
+          assert.equal(value, request);
+          setPending(undefined);
+        },
+      });
+      const [header, , content] = pane.props.children;
+      const actions = header.props.children.find((child) => child?.props?.onReading);
+      const editor = content.props.children.find((child) => child?.props?.hidden !== undefined);
+      visibility.push(editor.props.hidden);
+      if (step === 0) actions.props.onReading();
+      if (step === 1) setPending(request);
+      if (step === 2) {
+        const props = editor.props.children.props;
+        props[callback](props[prop]);
+      }
+      if (step === 3) assert.equal(editor.props.children.props[prop], undefined);
+      else setStep(step + 1);
+      return null;
+    }
+    renderToStaticMarkup(createElement(PaneUnderTest));
+    assert.deepEqual(visibility, [false, true, false, false]);
+  }
+});
+
+test("Activity replays editor effects with the latest body and no undo to the initial body", async () => {
+  // Only intercept the isolated editor import. Keep real React refs and CodeMirror state/history.
+  const url = new URL("../src/features/documents/components/markdown-live-editor.tsx", import.meta.url).href;
+  const replay = url + "#activity";
+  const fixture = "data:text/javascript," + encodeURIComponent(`
+    export * from "${import.meta.resolve("react")}";
+    export const effects = [];
+    export function useEffect(effect) { effects.push(effect); }
+    import { EditorView as View } from "${import.meta.resolve("@codemirror/view")}";
+    export * from "${import.meta.resolve("@codemirror/view")}";
+    export let view;
+    export class EditorView extends View {
+      constructor({ state }) {
+        return view = {
+          state, destroy() {},
+          dispatch(spec) { this.state = this.state.update(spec).state; },
+        };
+      }
+    }
+  `);
+  const loader = registerTypeScriptHooks();
+  const mock = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === replay && ["react", "@codemirror/view"].includes(specifier)) {
+        return { url: fixture, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(id, context, next) { return next(id === replay ? url : id, context); },
+  });
+  try {
+    const { MarkdownLiveEditor } = await import(replay);
+    const editor = await import(fixture);
+    const renders = [];
+    function EditorUnderTest() {
+      const [body, setBody] = useState("initial");
+      editor.effects.length = 0;
+      const element = MarkdownLiveEditor({ body, embedDocuments: [] });
+      const host = element.props.children.find((child) => child?.props?.ref);
+      renders.push({ host: host.props.ref, effects: [...editor.effects] });
+      if (body === "initial") setBody("edited");
+      return null;
+    }
+    renderToStaticMarkup(createElement(EditorUnderTest));
+    assert.equal(renders.length, 2);
+    assert.equal(renders[0].host, renders[1].host);
+    for (const [index, { host, effects }] of renders.entries()) {
+      host.current = {};
+      const cleanup = effects.map((effect) => effect());
+      assert.equal(editor.view.state.doc.toString(), index === 0 ? "initial" : "edited");
+      assert.equal(undoDepth(editor.view.state), 0);
+      for (const dispose of cleanup) dispose?.();
+    }
+  } finally {
+    mock.deregister();
+    loader.deregister();
+  }
+});
 
 test("cell reference definitions never leak paragraphs or swallow later links", () => {
   const long = "x".repeat(1000);

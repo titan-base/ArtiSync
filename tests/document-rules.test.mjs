@@ -79,6 +79,38 @@ test("unlinked mentions exclude reference labels and destinations", () => {
   assert.equal(find("Note"), undefined);
 });
 
+test("unlinked mentions skip bare URLs, inline math and display math with either line ending", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const body = [
+      "---", "title: example", "---", "https://example.com/Docs", "$example + 1$",
+      "$$", "example + 2", "$$", "$$example + 2$$", "", "ordinary example",
+    ].join(eol);
+    const find = unlinkedMentionFinder(body);
+    assert.deepEqual(find("example"), { from: body.lastIndexOf("example"), to: body.length });
+    assert.equal(find("Docs"), undefined);
+  }
+});
+
+test("display math containing URLs or inline markup excludes the entire equation from mentions", () => {
+  for (const expression of [
+    "\\href{https://example.test}{example}",
+    "https://example.test + example",
+    "[link](https://example.test) + example",
+    "`code` + example",
+    "%% comment %% + example",
+  ]) {
+    const body = ["$$", expression, "$$"].join("\n");
+    assert.equal(unlinkedMentionFinder(body)("example"), undefined, expression);
+  }
+});
+
+test("a math delimiter inside fenced code cannot swallow the next display equation", () => {
+  const body = ["~~~", "$$", "~~~", "ordinary", "$$", "example", "$$"].join("\n");
+  const find = unlinkedMentionFinder(body);
+  assert.equal(find("example"), undefined);
+  assert.ok(find("ordinary"));
+});
+
 test("unlinked mentions exclude CRLF front matter", () => {
   const body = "---\r\ntitle: 会議\r\nalias: MetadataOnly\r\n---\r\n\r\n会議";
   const find = unlinkedMentionFinder(body);
