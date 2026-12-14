@@ -274,6 +274,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       headingJump={outlineJump?.id === target.id ? outlineJump : undefined}
       onRename={() => renameDocument(target)}
       anchor={wikiAnchor?.id === target.id ? wikiAnchor : undefined}
+      onRenameConsumed={(version) => setRenameRequest((previous) =>
+        previous?.id === target.id && previous.version === version ? undefined : previous)}
+      onHeadingJumpConsumed={(jump) => setOutlineJump((previous) => previous === jump ? undefined : previous)}
       onAnchorConsumed={(anchor) => setWikiAnchor((previous) => previous === anchor ? undefined : previous)}
       replacement={remoteReplacement[target.id]}
       onOpenWiki={(link) => openWiki(link, loadedTarget, Boolean(onClose))}

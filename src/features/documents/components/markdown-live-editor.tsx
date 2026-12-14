@@ -160,7 +160,7 @@ function jumpToAnchor(view: EditorView, anchor: string) {
   return true;
 }
 
-export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorConsumed, replacement, headingJump, embedDocuments, onOpenWiki, onChange }: {
+export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorConsumed, replacement, headingJump, onHeadingJumpConsumed, embedDocuments, onOpenWiki, onChange }: {
   id: string;
   title: string;
   body: string;
@@ -168,6 +168,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
   onAnchorConsumed: (anchor: { name: string }) => void;
   replacement?: number;
   headingJump?: { position: number };
+  onHeadingJumpConsumed: (jump: { position: number }) => void;
   embedDocuments: readonly EmbedCandidate[];
   onOpenWiki?: (target: string) => boolean;
   onChange: (body: string) => void;
@@ -180,6 +181,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
   const embedContext = useRef({ id, title, embedDocuments });
   const previousReplacement = useRef(replacement);
   const syncBody = useRef<((body: string, remote: boolean) => void) | null>(null);
+  const consumeHeadingJump = useEffectEvent(onHeadingJumpConsumed);
   const consumeAnchor = useEffectEvent(onAnchorConsumed);
   const [inTable, setInTable] = useState(false);
   const [navigation, setNavigation] = useState<"search">();
@@ -189,6 +191,11 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
     notifyChange.current = onChange;
     openWiki.current = onOpenWiki;
   }, [onChange, onOpenWiki]);
+
+  // Activity recreates the view with retained refs. Seed it before syncing edits.
+  useEffect(() => {
+    initialBody.current = body;
+  }, [body]);
 
   useEffect(() => {
     if (!host.current) return;
@@ -342,6 +349,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
     const position = Math.min(headingJump.position, view.state.doc.length);
     view.dispatch({ selection: { anchor: position }, scrollIntoView: true, effects: EditorView.scrollIntoView(position, { y: "center" }) });
     view.focus();
+    consumeHeadingJump(headingJump);
   }, [headingJump]);
 
   return (
