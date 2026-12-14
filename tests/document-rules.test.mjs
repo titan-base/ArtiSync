@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { ChangeSet, EditorState } from "@codemirror/state";
 import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
@@ -181,7 +181,9 @@ test("a table edit respects the current position after text is inserted before t
     doc: prefix + "| Title | Value |\n| --- | --- |\n| A | B |",
     extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown })],
   });
-  const node = syntaxTree(state).topNode.childAfter(prefix.length);
+  const tree = ensureSyntaxTree(state, state.doc.length, 5000);
+  assert.ok(tree);
+  const node = tree.topNode.childAfter(prefix.length);
   assert.equal(node?.from, prefix.length);
   const table = readMarkdownTable(state, node);
   assert.ok(table);

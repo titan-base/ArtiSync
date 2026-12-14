@@ -1,12 +1,62 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+import { drizzle } from "drizzle-orm/pg-proxy";
 import { Hono } from "hono";
 import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
 const hooks = registerTypeScriptHooks();
 const { DocumentRequestError, documentChangesChannel, documentChangesTabId, requestDocuments } = await import("../src/features/documents/api/documents-api.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
+// Exercise the repository's Drizzle queries without connecting to a developer database.
+const fixture = "data:text/javascript,export const db = {}";
+const databaseHook = registerHooks({
+  resolve(specifier, context, next) {
+    return specifier === "@/db" ? { url: fixture, shortCircuit: true } : next(specifier, context);
+  },
+});
+const { personalDocuments } = await import("../src/server/infrastructure/documents/documents.ts");
+const { db } = await import(fixture);
+databaseHook.deregister();
 hooks.deregister();
+
+test("vaults, folders and documents retain insertion order after listing and restoration", async (context) => {
+  const sqlite = new DatabaseSync(":memory:");
+  context.after(() => sqlite.close());
+  sqlite.exec(`
+    create table user (id text);
+    create table document_folders (id integer primary key, owner_id text, parent_id integer, name text, position integer);
+    create table documents (id integer primary key, owner_id text, folder_id integer, title text,
+      body text, revision integer, position integer, deleted_at text);
+  `);
+  // SQLite uses NULL for generated integer IDs and lacks PostgreSQL row locks.
+  const tx = drizzle(async (sql, params) => {
+    const statement = sqlite.prepare(sql.replace(/ for no key update/i, "").replace(/\bdefault\b/gi, "null")
+      .replace(/\$\d+/g, "?"));
+    statement.setReturnArrays(true);
+    return { rows: statement.all(...params) };
+  });
+  db.transaction = (work) => work(tx);
+  const names = ["Z", "A", "B"];
+  const owner = "owner";
+  const vaults = [];
+  for (const name of names) vaults.push(await personalDocuments.createVault(owner, name));
+  const root = vaults[0].id;
+  for (const name of names) {
+    await personalDocuments.createFolder(owner, root, name);
+    await personalDocuments.transaction(owner, (work) => work.insertDocument(root, name));
+  }
+  const { entries, folders } = await personalDocuments.list(owner);
+  const expected = names.map((name, index) => [name, index]);
+  for (const parent of [null, root]) {
+    assert.deepEqual(folders.filter((item) => item.parentId === parent).map((item) => [item.name, item.position]), expected);
+  }
+  assert.deepEqual(entries.map((item) => [item.title, item.position]), expected);
+  sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(entries[0].id);
+  const restored = await personalDocuments.transaction(owner, (work) => work.markRestored(entries[0].id, root));
+  assert.equal(restored.position, 3);
+});
 
 const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
 const origin = "http://localhost:3000";

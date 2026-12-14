@@ -25,10 +25,64 @@ const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/docum
 const { documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
-const { restoreDocumentDraft } = await import("../src/features/documents/hooks/use-document-drafts.ts");
+const { historyRecordResult } = await import("../src/features/documents/components/document-history.tsx");
+const { DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
+const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
+
+test("cell reference definitions never leak paragraphs or swallow later links", () => {
+  const long = "x".repeat(1000);
+  const references = new Map([
+    ["site", "https://example.test/a(b"], ["a", "https://example.test/a(b"],
+    ["b", "<https://example.test/ok>"], ["bad", "https://example.test/\x7f"],
+    [long, "https://example.test/long"], ["invalid", "https://example.test/a>b"],
+  ]);
+  const render = (text) => {
+    const html = renderToStaticMarkup(createElement(MarkdownTableCellPreview, { text, references }));
+    assert.doesNotMatch(html, /<p\b/);
+    return html;
+  };
+  assert.ok(render("[site]").includes('data-external-href="https://example.test/a(b"'));
+  assert.equal(render("`[site]`"), "<code>[site]</code>");
+  for (const label of ["bad", long, "invalid"]) assert.equal(render("[" + label + "]"), "[" + label + "]");
+  assert.ok(render("[a][b]").includes('data-external-href="https://example.test/ok"'));
+});
+
+test("unparsed trailing definitions resolve in the first table and live paragraph", () => {
+  const extensions = markdownTablePreview();
+  const doc = "---\n[ref]: https://hidden.test\n---\n\n| [cell][ref] |\n| --- |\n\n[body][ref]\n\n" +
+    "paragraph\n\n".repeat(12000) + "[ref]: https://example.test";
+  const state = EditorState.create({
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: obsidianMarkdown }), extensions, markdownDecorations],
+  });
+  assert.ok(syntaxTree(state).length < state.doc.length);
+  const widget = state.field(extensions[0]).decorations.iter().value.spec.widget;
+  const html = renderToStaticMarkup(createElement(MarkdownTableCellPreview, {
+    text: widget.table.rows[0][0].text, references: widget.references,
+  }));
+  assert.ok(html.includes('data-external-href="https://example.test"'));
+  const viewport = { from: 0, to: 100 };
+  const plugin = markdownDecorations.create({ state, viewport, visibleRanges: [viewport], hasFocus: false });
+  const links = [];
+  plugin.decorations.between(doc.indexOf("[body]"), 100, (_, __, item) => {
+    if (item.spec.attributes) links.push(item.spec.attributes["data-external-href"]);
+  });
+  assert.ok(links.includes("https://example.test"));
+});
+
+test("duplicate history keeps the typed message and reports the duplicate", () => {
+  assert.deepEqual(historyRecordResult(false, "  note "), { message: "  note ", error: "この版はすでに記録されています。" });
+  assert.deepEqual(historyRecordResult(true, "note"), { message: "", error: "" });
+});
+
+test("deletion reports failure to purge persistent drafts", (context) => {
+  const { storage } = mockDraftStorage(context);
+  writeDocumentDraft(documentDraftStoragePrefix("deleted") + "file/session", "persistent");
+  context.mock.method(storage, "removeItem", () => { throw new DOMException("Denied", "SecurityError"); });
+  assert.equal(tryPurgeDocumentDrafts("deleted", "file"), false);
+});
 
 test("preview preserves indented code directly after LF or CRLF front matter", () => {
   for (const newline of ["\n", "\r\n"]) {
@@ -298,6 +352,10 @@ test("list updates retain the loaded body and its revision across multiple refre
   assert.deepEqual(stale, { ...second, body: "", bodyRevision: 1, bodyTitle: "Old" });
   assert.deepEqual(loadedDocument(stale), { ...first, body: "" });
   assert.equal(needsDocumentBody(stale), true);
+  assert.equal(matchesLoadedDocument({ title: "Old ", body: "" }, stale), true);
+  assert.equal(matchesLoadedDocument({ title: "New", body: "" }, stale), false);
+  const notice = renderToStaticMarkup(createElement(DocumentSyncError, { error: "同期失敗", retry() {} }));
+  assert.match(notice, /role="alert".*同期失敗.*<button.*再試行/);
   assert.equal(needsDocumentBody({ ...stale, bodyRevision: 2 }), false);
   assert.deepEqual(mergeDocumentList([stale], [{ ...second, revision: 3 }]), [{ ...stale, revision: 3 }]);
 });
