@@ -159,7 +159,9 @@ function documentTransaction(tx: Transaction, ownerId: string): DocumentTransact
     },
 
     async relocateDeletedDocuments(id, folderId) {
-      await tx.update(documents).set({ folderId, position: 0 })
+      await tx.update(documents).set({
+        folderId, position: folderId === null ? 0 : await nextDocumentPosition(tx, ownerId, folderId),
+      })
         .where(and(folderContents(id), isNotNull(deletedAt)));
     },
 
