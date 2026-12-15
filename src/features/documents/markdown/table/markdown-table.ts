@@ -78,12 +78,18 @@ export function editMarkdownTableAt(table: MarkdownTable, row: number, column: n
   const last = table.rows[row].length - 1;
   if (action === "previous") {
     if (column > 0) return selectCell(table.rows[row][column - 1]);
-    if (row > 0) return selectCell(table.rows[row - 1].at(-1)!);
+    for (let i = row - 1; i >= 0; i--) {
+      const cell = table.rows[i].at(-1);
+      if (cell) return selectCell(cell);
+    }
     return;
   }
   if (action === "next") {
     if (column < last) return selectCell(table.rows[row][column + 1]);
-    if (row < table.rows.length - 1) return selectCell(table.rows[row + 1][0]);
+    for (let i = row + 1; i < table.rows.length; i++) {
+      const cell = table.rows[i][0];
+      if (cell) return selectCell(cell);
+    }
   }
 
   const width = table.rows.reduce((count, cells) => Math.max(count, cells.length), table.alignment.length);

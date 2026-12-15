@@ -35,7 +35,7 @@ export const markdownExtensions: MarkdownExtension = {
     before: "Emphasis",
     parse(context, next, pos) {
       if (next !== 36 || context.char(pos - 1) === 36 || context.char(pos + 1) === 36) return -1;
-      const match = /^\$([^\s$\n](?:\\.|[^$\n])*?)\$(?![$\d])/.exec(context.slice(pos, context.end));
+      const match = /^\$(?!\s)((?:\\.|[^\\$\n])+?)\$(?![$\d])/.exec(context.slice(pos, context.end));
       if (!match || /\s$/.test(match[1])) return -1;
       return context.addElement(context.elt("InlineMath", pos, pos + match[0].length));
     },
@@ -90,7 +90,7 @@ export function withPreviewWikiLinks(body: string, includeEmbeds = false) {
       }
       const { target, alias } = splitWikiLabel(body.slice(from + (embed ? 3 : 2), to - 2));
       if (!target) return;
-      const label = (alias || target).replace(/[\\[\]|*_`~]/g, "\\$&");
+      const label = (alias || target).replace(/[\\[\]|*_`~$<]/g, "\\$&");
       const encodedTarget = encodeURIComponent(target.trim()).replace(/\(/g, "%28").replace(/\)/g, "%29");
       const link = `[${label}](${embed ? previewWikiEmbedPrefix : "artisync-wiki:"}${encodedTarget})`;
       parts.push(body.slice(previous, from), embed ? `\n\n${link}\n\n` : link);
