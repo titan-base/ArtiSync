@@ -24,26 +24,97 @@ const { handleTableCellClick, markdownTablePreview } = await import("../src/feat
 const { markdownDecorations } = await import("../src/features/documents/markdown/markdown-decorations.ts");
 const { markdownExtensions } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
-const { documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { useDocumentPanes } = await import("../src/features/documents/hooks/use-document-panes.ts");
+const { documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { historyRecordResult } = await import("../src/features/documents/components/document-history.tsx");
+const { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, selectTab, setReading, togglePin } = await import("../src/features/documents/navigation/document-pane-state.ts");
 const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
 
-test("reading stays closed after consuming a rename or heading jump", () => {
+test("selecting the right document in either pane preserves the split", () => {
+  const panes = { left: selectTab(emptyTabs, "a"), right: selectTab(emptyTabs, "b") };
+  for (const active of ["left", "right"]) {
+    const next = selectInPane(panes, active, "b");
+    assert.equal(next.right.activeId, "b");
+    assert.deepEqual(next.right.ids, ["b"]);
+    assert.equal(next.left.activeId, active === "left" ? "b" : "a");
+  }
+});
+
+test("right tabs switch, move, pin and close independently", () => {
+  let tabs = selectTab(selectTab(selectTab(emptyTabs, "a"), "b"), "c");
+  tabs = moveTab(togglePin(selectTab(tabs, "b"), "b"), "b", -1);
+  assert.deepEqual(tabs.ids, ["b", "a", "c"]);
+  assert.equal(tabs.activeId, "b");
+  assert.equal(closeTabs(tabs, "b").activeId, "a");
+  tabs = closeTabs(selectTab(tabs, "c"));
+  assert.deepEqual(tabs.ids, ["b"]);
+  assert.equal(tabs.activeId, "b");
+  assert.deepEqual(closeTabs(tabs, "b"), { ...emptyTabs, activeId: undefined });
+});
+
+test("reading survives tab switches only in its pane and resets on close", () => {
+  const left = selectTab(emptyTabs, "a");
+  const right = setReading(left, "a", true);
+  const switched = selectTab(selectTab(right, "b"), "a");
+  assert.deepEqual(left.readingIds, []);
+  assert.deepEqual(switched.readingIds, ["a"]);
+  assert.deepEqual(selectTab(closeTabs(switched, "a"), "a").readingIds, []);
+  assert.deepEqual(closeTabs(switched).readingIds, []);
+  assert.deepEqual(closeTabs(togglePin(switched, "a")).readingIds, ["a"]);
+});
+
+test("deleting a shared document clears both panes and selects the next right tab", () => {
+  const shared = togglePin(setReading(selectTab(emptyTabs, "a"), "a", true), "a");
+  const right = selectTab(selectTab(shared, "b"), "a");
+  const next = removeDocument({ left: shared, right }, "a");
+  assert.deepEqual(next.left, { ...emptyTabs, activeId: undefined });
+  assert.deepEqual(next.right, selectTab(emptyTabs, "b"));
+  assert.equal(removeDocument(next, "b").right.activeId, undefined);
+});
+
+test("deleting a tab selects neighbors only in the visible vault", () => {
+  const left = selectTab(selectTab(emptyTabs, "other"), "deleted");
+  const right = selectTab(selectTab(selectTab(emptyTabs, "local"), "other"), "deleted");
+  const next = removeDocument({ left, right }, "deleted", {
+    left: ["deleted"], right: ["local", "deleted"],
+  });
+  assert.equal(next.left.activeId, undefined);
+  assert.equal(next.right.activeId, "local");
+  assert.ok(next.left.ids.includes("other"));
+});
+
+test("opening a heading in another document preserves the source reading view", () => {
+  const pane = DocumentPane({
+    entry: { id: "a", title: "A", body: "[[B#見出し]]" },
+    reading: true,
+    onReadingChange: () => assert.fail("source reading mode changed"),
+    onOpenWiki: (target) => target === "B#見出し",
+  });
+  const content = pane.props.children[2];
+  const article = content.props.children.find((child) => child?.type === "article");
+  const preview = article.props.children.find((child) => child.type === MarkdownPreview);
+  assert.equal(preview.props.onOpenWiki("B#見出し"), true);
+});
+
+test("reading stays closed after consuming a rename, heading jump or anchor", () => {
   for (const [prop, callback, request] of [
     ["renameRequest", "onRenameConsumed", 1],
+    ["anchor", "onAnchorConsumed", { name: "見出し" }],
     ["headingJump", "onHeadingJumpConsumed", { position: 8 }],
   ]) {
     const visibility = [];
     function PaneUnderTest() {
       const [step, setStep] = useState(0);
       const [pending, setPending] = useState();
+      const [reading, onReadingChange] = useState(false);
       const pane = DocumentPane({
+        reading, onReadingChange,
         entry: { id: "doc", title: "Note", body: "" },
         [prop]: pending,
         [callback]: (value) => {
@@ -187,6 +258,71 @@ test("preview preserves indented code directly after LF or CRLF front matter", (
     assert.equal(splitMarkdownPreview(body).markdown, "    sample()");
     assert.match(renderToStaticMarkup(createElement(MarkdownPreview, { body })), /<pre><code>sample\(\)/);
   }
+});
+
+test("closing the left tab before the URL changes keeps it closed", () => {
+  function Tabs() {
+    const [step, advance] = useState(0);
+    const [panes, setPanes] = useDocumentPanes(step === 0 || step >= 4 ? "b" : "a");
+    if (step === 2) {
+      assert.deepEqual(panes.left.ids, ["b", "a"]);
+      setPanes({ ...panes, left: closeTabs(panes.left, "a") });
+    }
+    if (step >= 3) assert.deepEqual(panes.left.ids, ["b"]);
+    if (step < 5) advance(step + 1);
+    return panes.left.activeId;
+  }
+  assert.equal(renderToStaticMarkup(createElement(Tabs)), "b");
+});
+
+test("local changes during document refresh discard stale lists and trigger a follow-up", async (context) => {
+  const url = new URL("../src/features/documents/hooks/use-document-list-sync.ts", import.meta.url).href;
+  const isolated = url + "#local";
+  const fixture = "data:text/javascript," + encodeURIComponent(`
+    export * from "${import.meta.resolve("react")}";
+    export let mount;
+    export function useEffect(effect) { mount = effect; }
+  `);
+  const loader = registerTypeScriptHooks();
+  const mock = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === isolated && specifier === "react") return { url: fixture, shortCircuit: true };
+      return next(specifier, context);
+    },
+    load(id, context, next) { return next(id === isolated ? url : id, context); },
+  });
+  context.after(() => { mock.deregister(); loader.deregister(); });
+  const { useDocumentListSync } = await import(isolated);
+  const previous = globalThis.window;
+  globalThis.window = new EventTarget();
+  let cleanup;
+  context.after(() => {
+    cleanup?.();
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  const loaded = { id: "a", body: "updated" };
+  const latest = { folders: [{ id: "folder" }], entries: [loaded, { id: "new" }] };
+  let lists = 0;
+  context.mock.method(globalThis, "fetch", async (path) => {
+    if (path.endsWith("/contents")) return Response.json([loaded]);
+    return Response.json(++lists === 1 ? { folders: [], entries: [] } : latest);
+  });
+  const apply = context.mock.fn();
+  let refresh;
+  function List() {
+    refresh = useDocumentListSync(apply);
+    return null;
+  }
+  renderToStaticMarkup(createElement(List));
+  cleanup = (await import(fixture)).mount();
+  const request = refresh("a");
+  window.dispatchEvent(new Event(documentChangesChannel));
+  assert.deepEqual(await request, loaded);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(apply.mock.calls.map((call) => call.arguments), [
+    [undefined, undefined, loaded], [latest.folders, latest.entries, undefined],
+  ]);
 });
 
 test("only another tab's message refreshes the document list", async (context) => {
@@ -334,6 +470,9 @@ test("live preview omits math blocks overlapping fenced code or containing multi
 
   assert.deepEqual(getMath("$$\na\n" + "\x60\x60\x60text\nexample\n\x60\x60\x60" + "\nb\n$$"), []);
   assert.deepEqual(getMath("$$a$$ + $$b$$"), []);
+  for (const prefix of ["~~~\n$$\n~~~", "---\n$$\n---", "    $$"]) {
+    assert.deepEqual(getMath(prefix + "\n\n$$\na\n\n    b\n$$\nordinary\n$$\nc\n$$"), ["a\n\n    b", "c"]);
+  }
   assert.deepEqual(getMath("$$a$$\n\n$$\nb\n$$"), ["a", "b"]);
 });
 

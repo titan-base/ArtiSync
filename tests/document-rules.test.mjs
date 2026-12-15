@@ -73,6 +73,60 @@ test("link extraction handles angle-bracket destinations and skips YAML front ma
   assert.deepEqual([...external], ["https://example.com", "https://example.org"]);
 });
 
+test("indented lines inside display math do not shift subsequent equations", () => {
+  const body = "$$ a = Note \n\n    b = 1 \n$$\n\n会議の本文\n\n$$ c = Docs $$";
+  const find = unlinkedMentionFinder(body);
+  assert.equal(find("Note"), undefined);
+  assert.equal(find("Docs"), undefined);
+  assert.equal(find("会議").from, body.indexOf("会議"));
+});
+
+test("mentions skip inline and quoted equations, URLs and highlighted markup", () => {
+  for (const source of [
+    "公式は $$Note+1$$ です", "> $$\n> Note + 1\n> $$", "> > $$\n> > Note\n> > $$",
+    "http://localhost:3000/Docs", "https://example.com?q=Docs",
+    "==https://example.com/Docs==", "==[[Docs]]==", "==$Docs$==",
+  ]) {
+    const find = unlinkedMentionFinder(source);
+    assert.equal(find("Note"), undefined, source);
+    assert.equal(find("Docs"), undefined, source);
+  }
+  const body = "---\ntitle: Docs\n---\n==https://example.com/Docs==Note ==[[Docs]]== ==Docs==";
+  const find = unlinkedMentionFinder(body);
+  assert.equal(find("Note").from, body.indexOf("Note"));
+  assert.equal(find("Docs").from, body.lastIndexOf("Docs"));
+});
+
+test("mention URL boundaries preserve balanced parentheses and query delimiters", () => {
+  for (const url of [
+    "http://localhost/path_(Alpha)", "http://localhost/?x=abc==&y=Alpha",
+    "https://localhost/abc?x=(Alpha)&q=1", "(http://localhost/Alpha)",
+  ]) assert.equal(unlinkedMentionFinder(url)("Alpha"), undefined, url);
+  assert.ok(unlinkedMentionFinder("(http://localhost/Alpha)Note")("Note"));
+  assert.ok(unlinkedMentionFinder("==    Target ==")("Target"));
+  assert.deepEqual(unlinkedMentionFinder("\\\\Target")("Target"), { from: 2, to: 8 });
+  assert.deepEqual(unlinkedMentionFinder("\\ababa")("aba"), { from: 3, to: 6 });
+});
+
+test("URL and unmatched inline dollars cannot swallow the next equation", () => {
+  for (const prefix of [
+    "https://example.test/$$/foo", "[link](https://example.test/$$)",
+    "[ref]: https://example.test/$$", "価格は $$ です",
+  ]) {
+    const find = unlinkedMentionFinder(prefix + "\n\nordinary\n\n$$\nDocs\n$$");
+    assert.ok(find("ordinary"), prefix);
+    assert.equal(find("Docs"), undefined, prefix);
+  }
+});
+
+test("escaped, commented and inline code delimiters do not open display math", () => {
+  for (const prefix of ["\\$$", "%% $$ %%", "`$$`"]) {
+    const find = unlinkedMentionFinder(prefix + "\nordinary\n$$\nexample\n$$");
+    assert.ok(find("ordinary"), prefix);
+    assert.equal(find("example"), undefined, prefix);
+  }
+});
+
 test("unlinked mentions exclude reference labels and destinations", () => {
   const find = unlinkedMentionFinder("[参考][note]\n\n[note]: Note.md");
   assert.equal(find("note"), undefined);
