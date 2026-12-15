@@ -73,6 +73,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
       controller.abort();
       loadMoreController.current?.abort();
       loadMoreController.current = null;
+      setLoadingMore(false);
     };
   }, [id, refresh]);
 

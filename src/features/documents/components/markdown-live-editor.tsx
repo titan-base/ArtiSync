@@ -297,6 +297,9 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
       }),
     });
     editor.current = view;
+    queueMicrotask(() => {
+      if (editor.current === view) setInTable(canEditMarkdownTable(view.state));
+    });
     syncBody.current = (body, remote) => {
       const doc = view.state.doc;
       if (!pending && doc.toString() === body) return;
@@ -315,6 +318,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
       editor.current = null;
       syncBody.current = null;
       if (compositionFrame !== undefined) cancelAnimationFrame(compositionFrame);
+      setInTable(false);
       view.destroy();
     };
   }, []);

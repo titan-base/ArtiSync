@@ -34,10 +34,13 @@ export function DocumentPdfPanel({ id, title, body, embedDocuments, embedRevisio
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(element);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(element, { childList: true, subtree: true, characterData: true });
     element.addEventListener("load", schedule, true);
     schedule();
     return () => {
       observer.disconnect();
+      mutations.disconnect();
       element.removeEventListener("load", schedule, true);
       window.clearTimeout(timer);
       active?.abort();
@@ -46,7 +49,11 @@ export function DocumentPdfPanel({ id, title, body, embedDocuments, embedRevisio
 
   useEffect(() => {
     const url = result?.url;
-    return () => { if (url) URL.revokeObjectURL(url); };
+    return () => {
+      if (!url) return;
+      URL.revokeObjectURL(url);
+      setResult((previous) => previous?.url === url ? undefined : previous);
+    };
   }, [result?.url]);
 
   return (
