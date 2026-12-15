@@ -10,7 +10,7 @@ const { calculateDocumentMove } = await import("../src/server/domain/documents/d
 const { markdownTextChange, rebaseMarkdownTextChange } = await import("../src/features/documents/markdown/markdown-text-change.ts");
 const { updateMarkdownProperty } = await import("../src/features/documents/markdown/markdown-property.ts");
 const { sanitizeMarkdownUrl } = await import("../src/features/documents/markdown/markdown-url.ts");
-const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, markdownExtensions, splitWikiLabel, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/markdown-extensions.ts");
+const { documentOutgoingLinks, markdownLinkToWikiTarget, matchWikiDocuments, markdownExtensions, splitWikiLabel, withPreviewWikiLinks, unlinkedMentionFinder, wikiEmbedTitles, wikiLinkTargets } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { editMarkdownTableAt, markdownTableCellChange, readMarkdownTable } = await import("../src/features/documents/markdown/table/markdown-table.ts");
 hooks.deregister();
 
@@ -48,6 +48,31 @@ test("wiki target extraction retains Markdown extensions and omits headings and 
 test("relative Markdown links contribute document backlink targets", () => {
   const body = "[リンク](別文書.md) [section](folder/会議.md#見出し) [self](#見出し) [web](https://example.com/web.md)";
   assert.deepEqual([...wikiLinkTargets(body)], ["別文書.md", "会議.md"]);
+});
+
+test("unterminated inline math with repeated commands parses promptly", () => {
+  const parser = markdown({ base: markdownLanguage, extensions: markdownExtensions }).language.parser;
+  const start = performance.now();
+  const tree = parser.parse("$" + "\\a".repeat(64));
+  assert.ok(performance.now() - start < 1000);
+  assert.doesNotMatch(tree.toString(), /InlineMath/);
+  assert.match(parser.parse("$\\\\$").toString(), /InlineMath/);
+});
+
+test("wiki preview labels escape math and autolink openers", () => {
+  assert.equal(withPreviewWikiLinks("[[Note|$100 <https://example.test>]]"),
+    "[\\$100 \\<https://example.test>](artisync-wiki:Note)");
+});
+
+test("table navigation skips rows without cells in either direction", () => {
+  const doc = "| A | B |\n| --- | --- |\n|\n| C | D |";
+  const state = EditorState.create({
+    doc, extensions: [markdown({ base: markdownLanguage, extensions: markdownExtensions })],
+  });
+  const table = readMarkdownTable(state, ensureSyntaxTree(state, doc.length, 5000).topNode.firstChild);
+  assert.deepEqual(table.rows[1], []);
+  assert.equal(editMarkdownTableAt(table, 0, 1, "next").selection.anchor, doc.indexOf("C"));
+  assert.equal(editMarkdownTableAt(table, 2, 0, "previous").selection.anchor, doc.indexOf("B"));
 });
 
 test("Wiki aliases use the first pipe and keep remaining pipes in the label", () => {

@@ -28,7 +28,8 @@ const { useDocumentPanes } = await import("../src/features/documents/hooks/use-d
 const { documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
-const { historyRecordResult } = await import("../src/features/documents/components/document-history.tsx");
+const { DocumentEditor } = await import("../src/features/documents/components/document-editor.tsx");
+const { historyRecordResult, resolveHistoryComparison } = await import("../src/features/documents/components/document-history.tsx");
 const { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, selectTab, setReading, togglePin } = await import("../src/features/documents/navigation/document-pane-state.ts");
 const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
@@ -260,6 +261,45 @@ test("preview preserves indented code directly after LF or CRLF front matter", (
   }
 });
 
+test("invalid numeric input restores the property without writing null", (context) => {
+  const change = context.mock.fn();
+  const field = renderProperties("count: 42", change).fields.get("count");
+  const target = { value: "", validity: { badInput: true } };
+  field.props.onBlur({ target });
+  assert.equal(target.value, "42");
+  assert.equal(change.mock.callCount(), 0);
+});
+
+test("history comparisons fall back when a page disappears or the active revision matches", () => {
+  const versions = [{ revision: 3 }, { revision: 2 }];
+  assert.equal(resolveHistoryComparison("1", versions, 3), "previous");
+  assert.equal(resolveHistoryComparison("3", versions, 3), "previous");
+  assert.equal(resolveHistoryComparison("2", versions, 3), "2");
+  assert.equal(resolveHistoryComparison("saved", versions, 3), "saved");
+});
+
+test("closing an invisible active tab does not select an unrelated visible tab", () => {
+  const tabs = selectTab(selectTab(emptyTabs, "other"), "hidden");
+  assert.equal(closeTabs(tabs, "hidden", ["other"]).activeId, undefined);
+});
+
+test("trailing title spaces stay local and external titles replace them", (context) => {
+  const onChange = context.mock.fn();
+  const displayed = [];
+  function Editor() {
+    const [step, advance] = useState(0);
+    const content = { title: step < 2 ? "Title" : "Restored", body: "" };
+    const input = DocumentEditor({ content, onChange }).props.children[0];
+    displayed.push(input.props.value);
+    if (step === 0) input.props.onChange({ target: { value: "Title " } });
+    if (step < 2) advance(step + 1);
+    return null;
+  }
+  renderToStaticMarkup(createElement(Editor));
+  assert.deepEqual(displayed, ["Title", "Title ", "Restored"]);
+  assert.equal(onChange.mock.callCount(), 0);
+});
+
 test("closing the left tab before the URL changes keeps it closed", () => {
   function Tabs() {
     const [step, advance] = useState(0);
@@ -275,9 +315,9 @@ test("closing the left tab before the URL changes keeps it closed", () => {
   assert.equal(renderToStaticMarkup(createElement(Tabs)), "b");
 });
 
-test("local changes during document refresh discard stale lists and trigger a follow-up", async (context) => {
+async function mountListSync(context, apply) {
   const url = new URL("../src/features/documents/hooks/use-document-list-sync.ts", import.meta.url).href;
-  const isolated = url + "#local";
+  const isolated = url + "#" + encodeURIComponent(context.name);
   const fixture = "data:text/javascript," + encodeURIComponent(`
     export * from "${import.meta.resolve("react")}";
     export let mount;
@@ -301,6 +341,34 @@ test("local changes during document refresh discard stale lists and trigger a fo
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   });
+  let refresh;
+  function List() {
+    refresh = useDocumentListSync(apply);
+    return null;
+  }
+  renderToStaticMarkup(createElement(List));
+  cleanup = (await import(fixture)).mount();
+  return refresh;
+}
+
+test("local changes abort and retry a pending list-only refresh", async (context) => {
+  const apply = context.mock.fn();
+  const refresh = await mountListSync(context, apply);
+  const entries = [{ id: "new" }];
+  const fetch = context.mock.method(globalThis, "fetch", async () => Response.json({ folders: [], entries }));
+  fetch.mock.mockImplementationOnce((path, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }));
+  const request = refresh();
+  window.dispatchEvent(new Event(documentChangesChannel));
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
+  await request;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(apply.mock.calls.map((call) => call.arguments), [[[], entries, undefined]]);
+});
+
+test("local changes during document refresh discard stale lists and trigger a follow-up", async (context) => {
   const loaded = { id: "a", body: "updated" };
   const latest = { folders: [{ id: "folder" }], entries: [loaded, { id: "new" }] };
   let lists = 0;
@@ -309,13 +377,7 @@ test("local changes during document refresh discard stale lists and trigger a fo
     return Response.json(++lists === 1 ? { folders: [], entries: [] } : latest);
   });
   const apply = context.mock.fn();
-  let refresh;
-  function List() {
-    refresh = useDocumentListSync(apply);
-    return null;
-  }
-  renderToStaticMarkup(createElement(List));
-  cleanup = (await import(fixture)).mount();
+  const refresh = await mountListSync(context, apply);
   const request = refresh("a");
   window.dispatchEvent(new Event(documentChangesChannel));
   assert.deepEqual(await request, loaded);
