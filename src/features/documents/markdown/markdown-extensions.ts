@@ -261,38 +261,111 @@ export function documentOutgoingLinks(source: string) {
   return { wiki, external };
 }
 
+type MentionRange = [number, number];
+
+function rangeLookup(ranges: MentionRange[]) {
+  const merged: MentionRange[] = [];
+  for (const [from, to] of ranges.sort(([a], [b]) => a - b)) {
+    const last = merged.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return (from: number, to: number) => {
+    let low = 0, high = merged.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (merged[middle][1] <= from) low = middle + 1;
+      else high = middle;
+    }
+    return low < merged.length && merged[low][0] < to;
+  };
+}
+
 export function unlinkedMentionFinder(body: string) {
   const start = markdownFrontMatter(body)?.[0].length ?? 0;
-  const excluded: [number, number][] = [];
-  const codeBlocks: [number, number][] = [];
+  const excluded: MentionRange[] = [];
+  const protectedClosers: MentionRange[] = [];
   const source = body.slice(start);
-  readingParser.parse(source).iterate({ enter({ name, from, to }) {
-    const isCodeBlock = name === "FencedCode" || name === "CodeBlock";
-    if (isCodeBlock || ["WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "URL", "InlineMath", "InlineCode", "MarkdownComment"].includes(name)) {
-      const range: [number, number] = [start + from, start + to];
-      excluded.push(range);
-      if (isCodeBlock) codeBlocks.push(range);
-      return false;
+
+  function collectUrls(text: string, offset: number) {
+    for (const match of text.matchAll(/https?:\/\/[^\s<>"'\x60[\]]+/gi)) {
+      let depth = 0;
+      let length = 0;
+      for (const char of match[0]) {
+        if (char === "(") depth++;
+        if (char === ")" && --depth < 0) break;
+        length += char.length;
+      }
+      const from = offset + match.index;
+      excluded.push([from, from + match[0].slice(0, length).replace(/[.,;:!?]+$/, "").length]);
     }
-  } });
-  const overlaps = (ranges: [number, number][], from: number, to: number) =>
-    ranges.some(([begin, end]) => begin < to && end > from);
-  const blockMath = /^ {0,3}\$\$[ \t]*(?:\r?\n([\s\S]*?)^ {0,3}\$\$|([^$\r\n]+)\$\$)[ \t]*(?=\r?\n|$)/gm;
-  for (let match; (match = blockMath.exec(source));) {
-    const from = start + match.index;
-    const to = from + match[0].length;
-    // A delimiter inside a code fence must not consume the next real opening delimiter.
-    if (overlaps(codeBlocks, from, to)) blockMath.lastIndex = match.index + 1;
-    else excluded.push([from, to]);
   }
+
+  function collectExcluded(text: string, baseOffset: number, inlineOnly: boolean) {
+    // Keep highlighted text in a paragraph even when it starts with indentation.
+    const prefix = inlineOnly ? "x " : "";
+    let cursor = 0;
+    readingParser.parse(prefix + text).iterate({ enter(node) {
+      const { name } = node;
+      const from = node.from - prefix.length;
+      const to = node.to - prefix.length;
+      if (name === "MarkdownHighlight") {
+        collectUrls(text.slice(cursor, from), baseOffset + cursor);
+        collectExcluded(text.slice(from + 2, to - 2), baseOffset + from + 2, true);
+        cursor = to;
+        return false;
+      }
+      const protectedCloser = ["FencedCode", "InlineCode", "MarkdownComment"].includes(name);
+      const otherUrl = name === "URL" && !/^https?:\/\//i.test(text.slice(from, to));
+      if (protectedCloser || otherUrl || ["CodeBlock", "WikiLink", "WikiEmbed", "Link", "LinkReference", "Image", "Autolink", "InlineMath"].includes(name)) {
+        const range: MentionRange = [baseOffset + from, baseOffset + to];
+        excluded.push(range);
+        if (protectedCloser) protectedClosers.push(range);
+        return false;
+      }
+    } });
+    collectUrls(text.slice(cursor), baseOffset + cursor);
+  }
+  collectExcluded(source, start, false);
+
+  function escaped(from: number) {
+    let index = from;
+    while (body[index - 1] === "\\") index--;
+    return (from - index) % 2 !== 0;
+  }
+
+  const skipOpen = rangeLookup(excluded);
+  const skipClose = rangeLookup(protectedClosers);
+  let openFrom: number | undefined;
+  let lineEnd = Infinity;
+  for (const match of source.matchAll(/\$\$/g)) {
+    const from = start + match.index;
+    if (from > lineEnd) openFrom = undefined;
+    if (escaped(from)) continue;
+    if (openFrom !== undefined) {
+      if (skipClose(from, from + 2)) continue;
+      excluded.push([openFrom, from + 2]);
+      openFrom = undefined;
+    } else if (!skipOpen(from, from + 2)) {
+      const prefix = body.slice(body.lastIndexOf("\n", from - 1) + 1, from);
+      const end = body.indexOf("\n", from);
+      lineEnd = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}$/.test(prefix) || end < 0 ? Infinity : end;
+      openFrom = from;
+    }
+  }
+  const overlaps = rangeLookup(excluded);
   return (title: string) => {
     if (!title || /[\[\]|#\n]/.test(title)) return;
     const boundary = /^[A-Za-z0-9_-]+$/.test(title);
-    for (let from = body.indexOf(title, start); from >= 0; from = body.indexOf(title, from + title.length)) {
+    for (let from = body.indexOf(title, start); from >= 0; from = body.indexOf(title, from + 1)) {
       const to = from + title.length;
-      if (overlaps(excluded, from, to)) continue;
-      if (boundary && /[A-Za-z0-9_-]/.test((body[from - 1] ?? "") + (body[to] ?? ""))) continue;
-      if (body[from - 1] === "\\") continue;
+      if (overlaps(from, to) || escaped(from)) continue;
+      if (boundary && /[A-Za-z0-9_-]/.test(body[to] ?? "")) continue;
+      if (boundary && /[A-Za-z0-9_-]/.test(body[from - 1] ?? "")) {
+        // An escaped occurrence can overlap the start of a literal mention.
+        const previous = body.lastIndexOf(title, from - 1);
+        if (previous < 0 || previous + title.length <= from || !escaped(previous)) continue;
+      }
       return { from, to };
     }
   };

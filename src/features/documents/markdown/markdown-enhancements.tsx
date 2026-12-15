@@ -135,7 +135,7 @@ class PreviewWidget extends WidgetType {
 function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
   const body = state.doc.toString();
   const ranges: Enhancement[] = [];
-  const code: Array<{ from: number; to: number }> = [];
+  const code: Array<{ from: number; to: number; fenced: boolean }> = [];
   function add(kind: Enhancement["kind"], from: number, to: number, source: string, block: boolean, embed?: EmbedContent) {
     if (from < to) ranges.push({ kind, from, to, source, raw: body.slice(from, to), block, embed });
   }
@@ -144,7 +144,7 @@ function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
   syntaxTree(state).iterate({
     enter({ name, from, to, node }) {
       if (name === "FencedCode" || name === "CodeBlock") {
-        code.push({ from, to });
+        code.push({ from, to, fenced: name === "FencedCode" });
         if (name === "FencedCode" && node.parent?.name === "Document") {
           const info = node.getChild("CodeInfo");
           const content = node.getChild("CodeText");
@@ -176,10 +176,24 @@ function readEnhancements(state: EditorState, resolveEmbed: EmbedResolver) {
       }
     },
   });
-  for (const match of body.matchAll(/^ {0,3}\$\$[ \t]*(?:\n([\s\S]*?)^ {0,3}\$\$|([^$\n]+)\$\$)[ \t]*(?=\n|$)/gm)) {
-    const end = match.index + match[0].length;
-    if (!code.some((range) => range.from < end && range.to > match.index)) {
-      add("math", match.index, end, (match[1] ?? match[2]).trim(), true);
+  const start = metadata?.[0].length ?? 0;
+  let codeIndex = 0;
+  let opener: { from: number; content: number } | undefined;
+  for (const match of body.slice(start).matchAll(/^ {0,3}\$\$[ \t]*(?:([^$\n]+)\$\$[ \t]*)?$/gm)) {
+    const from = start + match.index;
+    const end = from + match[0].length;
+    while (codeIndex < code.length && code[codeIndex].to <= from) {
+      if (code[codeIndex].fenced) opener = undefined;
+      codeIndex++;
+    }
+    const containing = code[codeIndex];
+    if (containing && containing.from <= from) continue;
+    if (opener && !match[1]) {
+      add("math", opener.from, end, body.slice(opener.content, from).trim(), true);
+      opener = undefined;
+    } else {
+      if (match[1]) add("math", from, end, match[1].trim(), true);
+      else opener = { from, content: end };
     }
   }
 
