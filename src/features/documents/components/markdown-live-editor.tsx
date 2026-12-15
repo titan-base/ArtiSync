@@ -257,6 +257,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
           EditorView.contentAttributes.of({ "aria-label": "文書本文", spellcheck: "false" }),
           EditorView.domEventHandlers({
             mousedown(event, view) {
+              if (event.button !== 0) return false;
               if ((!event.ctrlKey && !event.metaKey) || !(event.target instanceof Element)) return false;
               const target = event.target.closest<HTMLElement>("[data-wiki-target]")?.dataset.wikiTarget;
               if (target) {
@@ -307,7 +308,7 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
       if (pending) {
         if (pending.body !== normalized || remote) {
           pending.body = normalized;
-          pending.remote = remote;
+          pending.remote = pending.remote || remote;
         }
       } else {
         pending = { base: doc, local: ChangeSet.empty(doc.length), body: normalized, remote };
@@ -377,7 +378,8 @@ export function MarkdownLiveEditor({ id, title, body, initialAnchor, onAnchorCon
         {navigation && <MarkdownNavigation key={navigation} body={body} mode={navigation} onJump={(from, to) => {
           const view = editor.current;
           if (!view) return;
-          view.dispatch({ selection: { anchor: from, head: to ?? from }, scrollIntoView: true });
+          const clamp = (position: number) => Math.max(0, Math.min(position, view.state.doc.length));
+          view.dispatch({ selection: { anchor: clamp(from), head: clamp(to ?? from) }, scrollIntoView: true });
         }} />}
       </div>
       {linkError && <p role="status" className="px-3 py-2 text-sm text-rose-700">{linkError}</p>}

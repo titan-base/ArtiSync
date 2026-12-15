@@ -86,6 +86,10 @@ export function MarkdownProperties({ source, onChange }: { source: string; onCha
                       if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
                     }}
                     defaultValue={scalar ?? ""} onBlur={(event) => {
+                      if (event.target.validity.badInput) {
+                        event.target.value = String(scalar ?? "");
+                        return;
+                      }
                       const next = event.target.value;
                       if (next === String(scalar ?? "")) return;
                       if (typeof scalar === "number" && next !== "") {

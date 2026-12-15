@@ -12,6 +12,13 @@ export function historyRecordResult(recorded: boolean | undefined, message: stri
     : { message: "", error: "" };
 }
 
+export function resolveHistoryComparison(comparison: string, versions?: DocumentVersionSummary[], activeRevision?: number) {
+  if (comparison === "previous" || comparison === "saved") return comparison;
+  const revision = Number(comparison);
+  return revision !== activeRevision && versions?.some((version) => version.revision === revision)
+    ? comparison : "previous";
+}
+
 export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
@@ -42,9 +49,10 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
   const active = activeIndex >= 0 ? versions?.[activeIndex] : undefined;
   const activeContent = active ? contents[active.revision] : undefined;
   const predecessor = active ? versions?.[activeIndex + 1] ?? lookahead : undefined;
-  const comparisonRevision = comparison === "previous" ? predecessor?.revision
-    : comparison === "saved" ? undefined : Number(comparison);
-  const comparisonContent = comparison === "saved" ? entry
+  const effectiveComparison = resolveHistoryComparison(comparison, versions, active?.revision);
+  const comparisonRevision = !active || effectiveComparison === "saved" ? undefined
+    : effectiveComparison === "previous" ? predecessor?.revision : Number(effectiveComparison);
+  const comparisonContent = effectiveComparison === "saved" ? entry
     : comparisonRevision === undefined ? undefined : contents[comparisonRevision];
   const versionKey = [...new Set([latestRevision, active?.revision, comparisonRevision])]
     .filter((revision): revision is number => revision !== undefined && !contents[revision]).join(",");
@@ -61,7 +69,9 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
 
   useEffect(() => {
     const controller = new AbortController();
-    requestDocuments(`/${id}/versions`, { signal: controller.signal }).then(({ data }) => {
+    requestDocuments(`/${id}/versions`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+    }).then(({ data }) => {
       if (!controller.signal.aborted) setPage(data);
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
@@ -81,7 +91,9 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     if (!versionKey) return;
     const controller = new AbortController();
     void Promise.all(versionKey.split(",").map(async (revision) => {
-      const { data } = await requestDocuments(`/${id}/versions/${revision}`, { signal: controller.signal });
+      const { data } = await requestDocuments(`/${id}/versions/${revision}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
       return [revision, data] as const;
     })).then((results) => {
       if (!controller.signal.aborted) rememberVersions(results);
@@ -125,7 +137,9 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     loadMoreController.current = controller;
     setLoadingMore(true);
     try {
-      const { data } = await requestDocuments(`/${id}/versions?before=${cursor}`, { signal: controller.signal });
+      const { data } = await requestDocuments(`/${id}/versions?before=${cursor}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
       if (controller.signal.aborted) return;
       setPage((previous) => !controller.signal.aborted && previous?.items.at(-1)?.revision === cursor
         ? { items: [...previous.items, ...data.items], lookahead: data.lookahead } : previous);
@@ -145,7 +159,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     setRecordError("");
     try {
       const { status, data } = await requestDocuments(`/${id}/versions`, {
-        method: "POST",
+        method: "POST", signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({ revision: entry.revision, message: message.trim() }),
       });
       if (status === 409) {
@@ -175,7 +189,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     setRecordError("");
     try {
       const { status, data } = await requestDocuments(`/${id}/versions/restore`, {
-        method: "POST", body: JSON.stringify({ revision: entry.revision, source }),
+        method: "POST", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ revision: entry.revision, source }),
       });
       if (status === 409) {
         await refreshDocumentAndHistory();
@@ -197,7 +211,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     <section className="min-w-0 space-y-3" aria-label="編集履歴">
       <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void record(); }}>
         <label className="block text-sm font-semibold">変更メッセージ
-          <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={240} rows={2}
+          <textarea readOnly={recording} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={240} rows={2}
             onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -248,7 +262,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
         <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2">
           <h3 className="text-sm font-semibold">版 {active.revision} の差分</h3>
           <label className="block text-sm">比較先
-            <select value={comparison} onChange={(event) => { setContentError(""); setComparison(event.target.value); }}
+            <select value={effectiveComparison} onChange={(event) => { setContentError(""); setComparison(event.target.value); }}
               className="ml-2 max-w-full rounded border border-slate-300 p-1">
               <option value="previous">直前の版</option>
               <option value="saved">現在の保存済み本文</option>
