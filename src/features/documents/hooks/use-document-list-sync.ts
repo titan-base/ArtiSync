@@ -61,12 +61,9 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
     const invalidate = () => {
       generation.current++;
       if (!pending.current) return;
-      if (pending.current.documentId) {
-        needsSync.current = true;
-        return;
-      }
+      needsSync.current = true;
+      if (pending.current.documentId) return;
       pending.current.controller.abort();
-      pending.current = undefined;
     };
     const synchronize = () => { void refresh().catch(() => undefined); };
     let channel: BroadcastChannel | undefined;

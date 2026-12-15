@@ -388,7 +388,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   async function submitName(name: string) {
     if (form === "vault") {
       const { data } = await requestDocuments("/vaults", { method: "POST", body: JSON.stringify({ name }) });
-      setFolders((previous) => [...previous, data]);
+      setFolders((previous) => [...previous.filter((item) => item.id !== data.id), data]);
       return;
     }
     if (form === "document") {
@@ -396,7 +396,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       if (!folderId) throw new Error("文書を作る保管庫を開いてください。");
       const { data } = await requestDocuments("", { method: "POST", body: JSON.stringify({ folderId, title: name }) });
       const created: DocumentEntry = data;
-      setEntries((previous) => [...previous, created]);
+      setEntries((previous) => [...previous.filter((item) => item.id !== created.id), created]);
       if (openForm?.pane === "right") selectRight(created.id);
       else window.history.pushState(null, "", entryPath(created.id));
       return;
@@ -410,7 +410,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     if (form === "folder") {
       if (!folderId) throw new Error("フォルダを作る保管庫を開いてください。");
       const { data } = await requestDocuments("/folders", { method: "POST", body: JSON.stringify({ parentId: folderId, name }) });
-      setFolders((previous) => [...previous, data]);
+      setFolders((previous) => [...previous.filter((item) => item.id !== data.id), data]);
     }
   }
 

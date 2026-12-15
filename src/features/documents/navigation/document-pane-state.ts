@@ -40,7 +40,7 @@ export function closeTabs(tabs: PaneTabs, id?: string, visible = tabs.ids): Pane
   let activeId = tabs.activeId;
   if (activeId && closing.has(activeId)) {
     const index = visible.indexOf(activeId);
-    activeId = id === undefined ? visible.find(keep) : visible[index + 1] ?? visible[index - 1];
+    activeId = id === undefined ? visible.find(keep) : index >= 0 ? visible[index + 1] ?? visible[index - 1] : undefined;
   }
   return {
     activeId,
