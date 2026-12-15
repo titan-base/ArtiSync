@@ -177,7 +177,8 @@ function documentTransaction(tx: Transaction, ownerId: string): DocumentTransact
 
     async findRootFolderByName(name) {
       const [folder] = await tx.select(folderFields).from(documentFolders)
-        .where(and(rootFolder, eq(documentFolders.name, name))).limit(1);
+        .where(and(rootFolder, eq(documentFolders.name, name)))
+        .orderBy(asc(documentFolders.position), asc(documentFolders.id)).limit(1);
       return folder;
     },
 
