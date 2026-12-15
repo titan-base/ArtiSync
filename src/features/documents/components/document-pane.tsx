@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { DocumentContent, DocumentEntry } from "@/server/domain/documents/documents";
 import type { EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { DocumentActions } from "./document-actions";
@@ -11,7 +11,7 @@ export function DocumentSyncError({ error, retry }: { error: string; retry: () =
   </p>;
 }
 
-export function DocumentPane({ entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
+export function DocumentPane({ reading, onReadingChange, entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
   conflict?: DocumentEntry;
@@ -20,6 +20,8 @@ export function DocumentPane({ entry, syncError, draft, conflict, error, saving,
   saving: boolean;
   deleting: boolean;
   recovery?: ReactNode;
+  reading: boolean;
+  onReadingChange: (reading: boolean) => void;
   renameRequest?: number;
   onRenameConsumed: (version: number) => void;
   anchor?: { name: string };
@@ -38,8 +40,7 @@ export function DocumentPane({ entry, syncError, draft, conflict, error, saving,
   onClose?: () => void;
 }) {
   const content = draft ?? entry;
-  const [reading, setReading] = useState(false);
-  const isReading = reading && renameRequest === undefined && headingJump === undefined;
+  const isReading = reading && renameRequest === undefined && headingJump === undefined && anchor === undefined;
   return (
     <section aria-label={onClose ? "右の文書" : "文書"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
@@ -47,9 +48,9 @@ export function DocumentPane({ entry, syncError, draft, conflict, error, saving,
         <DocumentActions id={entry.id} title={content.title} dirty={Boolean(draft)} saving={saving}
           blocked={Boolean(conflict)} deleting={deleting} saveFailed={Boolean(draft && error)} onSave={onSave} onDelete={onDelete}
           reading={isReading}
-          onReading={() => setReading(!isReading)}
-          onRename={() => { setReading(false); onRename(); }} />
-        {onClose && <button type="button" onClick={onClose} className="rounded-lg px-2 py-2 text-sm text-violet-700 hover:bg-violet-100">右の文書を閉じる</button>}
+          onReading={() => onReadingChange(!isReading)}
+          onRename={() => { onReadingChange(false); onRename(); }} />
+        {onClose && <button type="button" onClick={onClose} className="rounded-lg px-2 py-2 text-sm text-violet-700 hover:bg-violet-100">右ペインを閉じる</button>}
       </header>
       {syncError}
       <div inert={deleting} className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-24">
@@ -76,17 +77,14 @@ export function DocumentPane({ entry, syncError, draft, conflict, error, saving,
         )}
         {isReading && <article className="mx-auto w-full max-w-5xl px-5 py-6 sm:px-8">
           <h2 className="px-4 text-2xl font-semibold">{content.title}</h2>
-          <MarkdownPreview body={content.body} embedContext={{ id: entry.id, title: content.title, documents: embedDocuments }} onOpenWiki={(target) => {
-            const opened = onOpenWiki(target);
-            if (opened && target.includes("#")) setReading(false);
-            return opened;
-          }} />
+          <MarkdownPreview body={content.body} embedContext={{ id: entry.id, title: content.title, documents: embedDocuments }}
+            onOpenWiki={onOpenWiki} />
         </article>}
         <div hidden={isReading}>
           <DocumentEditor id={entry.id} content={content} renameRequest={renameRequest} anchor={anchor} embedDocuments={embedDocuments}
-            onRenameConsumed={(version) => { setReading(false); onRenameConsumed(version); }}
-            onHeadingJumpConsumed={(jump) => { setReading(false); onHeadingJumpConsumed(jump); }}
-            onAnchorConsumed={onAnchorConsumed} replacement={replacement}
+            onRenameConsumed={(version) => { onReadingChange(false); onRenameConsumed(version); }}
+            onHeadingJumpConsumed={(jump) => { onReadingChange(false); onHeadingJumpConsumed(jump); }}
+            onAnchorConsumed={(consumed) => { onReadingChange(false); onAnchorConsumed(consumed); }} replacement={replacement}
             headingJump={headingJump} onOpenWiki={onOpenWiki} onChange={onChange} />
         </div>
       </div>

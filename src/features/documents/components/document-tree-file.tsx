@@ -5,10 +5,11 @@ import { DocumentLink } from "./document-link";
 
 export type DocumentFileAction = (entry: DocumentSummary) => void;
 
-export function DocumentTreeFile({ entry, active, openOnRight, onOpenRight, onRename, onDelete, onPlace }: {
+export function DocumentTreeFile({ entry, active, openOnRight, onSelectDocument, onOpenRight, onRename, onDelete, onPlace }: {
   entry: DocumentSummary;
   active: boolean;
   openOnRight: boolean;
+  onSelectDocument?: DocumentFileAction;
   onOpenRight: DocumentFileAction;
   onRename: DocumentFileAction;
   onDelete: DocumentFileAction;
@@ -19,6 +20,7 @@ export function DocumentTreeFile({ entry, active, openOnRight, onOpenRight, onRe
   return (
     <div className="flex min-w-0 items-center">
       <DocumentLink href={entryPath(entry.id)} aria-current={active ? "page" : undefined}
+        onSelectDocument={onSelectDocument && (() => onSelectDocument(entry))}
         onContextMenu={(event) => {
           if (!menu.current) return;
           event.preventDefault();
@@ -33,7 +35,7 @@ export function DocumentTreeFile({ entry, active, openOnRight, onOpenRight, onRe
       <details ref={menu} className="relative">
         <summary aria-label={`${entry.title}の操作`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-slate-200">⋯</summary>
         <div className="absolute right-0 z-10 grid min-w-max rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-          {!active && !openOnRight && <button type="button" className="rounded px-3 py-2 text-left hover:bg-slate-100" onClick={() => {
+          {!openOnRight && <button type="button" className="rounded px-3 py-2 text-left hover:bg-slate-100" onClick={() => {
             menu.current?.removeAttribute("open");
             onOpenRight(entry);
           }}>右側に開く</button>}

@@ -1,15 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { startTransition, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { DocumentLink as Link } from "./document-link";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
 import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds } from "../navigation/document-navigation";
+import { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, setReading, togglePin, type Pane, type PaneTabs } from "../navigation/document-pane-state";
 import { requestDocuments } from "../api/documents-api";
 import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/markdown-extensions";
 import { useDocumentDrafts } from "../hooks/use-document-drafts";
+import { useDocumentPanes } from "../hooks/use-document-panes";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
 import { DocumentPane, DocumentSyncError } from "./document-pane";
 import { DocumentHistory } from "./document-history";
@@ -54,9 +56,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const params = useSearchParams();
   const [folders, setFolders] = useState(initialFolders);
   const [entries, setEntries] = useState<DocumentListing[]>(initialEntries);
-  const applyList = useCallback((nextFolders: DocumentFolder[], nextEntries: DocumentSummary[], loaded?: DocumentEntry) => {
-    setFolders(nextFolders);
-    setEntries((previous) => mergeDocumentList(previous, nextEntries).map((item) =>
+  const applyList = useCallback((nextFolders?: DocumentFolder[], nextEntries?: DocumentSummary[], loaded?: DocumentEntry) => {
+    if (nextFolders) setFolders(nextFolders);
+    setEntries((previous) => (nextEntries ? mergeDocumentList(previous, nextEntries) : previous).map((item) =>
       loaded?.id === item.id && loaded.revision >= item.revision
         ? { ...loaded, bodyRevision: loaded.revision, folderId: item.folderId, position: item.position } : item));
   }, []);
@@ -64,27 +66,23 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const [placementTarget, setPlacementTarget] = useState<PlacementTarget>();
   const moving = useRef(false);
   const [bodySearchVault, setBodySearchVault] = useState<string>();
-  const [openForm, setOpenForm] = useState<{ kind: keyof typeof formLabels; location: string; target?: DocumentFolder }>();
+  const [openForm, setOpenForm] = useState<{ kind: keyof typeof formLabels; location: string; pane: Pane; target?: DocumentFolder }>();
   const [deletingId, setDeletingId] = useState<string>();
   const [actionError, setActionError] = useState("");
-  const [renameRequest, setRenameRequest] = useState<{ id: string; version: number }>();
-  const [rightId, setRightId] = useState<string>();
+  const [renameRequest, setRenameRequest] = useState<{ pane: Pane; id: string; version: number }>();
+  const [activePane, setActivePane] = useState<Pane>("left");
   const [sideOpen, setSideOpen] = useState<boolean>();
   const [sideView, setSideView] = useState<SideView>("outline");
   const [sideDocumentId, setSideDocumentId] = useState<string>();
-  const [pinnedTabs, setPinnedTabs] = useState<string[]>([]);
-  const [outlineJump, setOutlineJump] = useState<{ id: string; position: number }>();
-  const [tabs, setTabs] = useState<{ activeId?: string; ids: string[] }>({ ids: [] });
+  const [outlineJump, setOutlineJump] = useState<{ pane: Pane; id: string; position: number }>();
   const historyPanelId = useId();
-  const [wikiAnchor, setWikiAnchor] = useState<{ id: string; name: string }>();
+  const [wikiAnchor, setWikiAnchor] = useState<{ pane: Pane; id: string; name: string }>();
   const [remoteReplacement, setRemoteReplacement] = useState<Record<string, number>>({});
 
   const folderParam = params.get("folder");
   const documentParam = params.get("document");
   const entry = entries.find((item) => item.id === documentParam);
-  if (tabs.activeId !== entry?.id) {
-    setTabs({ activeId: entry?.id, ids: entry && !tabs.ids.includes(entry.id) ? [...tabs.ids, entry.id] : tabs.ids });
-  }
+  const [panes, setPanes] = useDocumentPanes(entry?.id);
   const folderId = entry ? entry.folderId : folderParam === "root" ? null : folderParam;
   const folder = folders.find((item) => item.id === folderId);
   const isVault = folderParam === null && documentParam === null;
@@ -93,36 +91,53 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const vault = trail[0];
   const vaults = folders.filter((item) => item.parentId === null);
   const { visibleEntries, workspaceFolders } = useWorkspaceEntries(entries, folders, vault?.id);
-  const rightEntry = entry ? visibleEntries.find((item) => item.id === rightId && item.id !== entry.id) : undefined;
-  const sideEntry = rightEntry && sideDocumentId === rightEntry.id ? rightEntry : entry;
-  const openTabs = tabs.ids.flatMap((id) => {
-    const document = visibleEntries.find((item) => item.id === id);
-    return document ? [document] : [];
-  });
-  const formKey = `${folderParam}/${documentParam}`;
+  const visibleById = useMemo(() => new Map(visibleEntries.map((item) => [item.id, item])), [visibleEntries]);
+  const latest = useRef({ panes, visibleById });
+  useLayoutEffect(() => {
+    latest.current = { panes, visibleById };
+  }, [panes, visibleById]);
+  const rightEntry = panes.right.activeId ? visibleById.get(panes.right.activeId) : undefined;
+  if (!rightEntry && activePane === "right") setActivePane("left");
+  const sidePane = rightEntry && (entry?.id === rightEntry.id ? activePane === "right" : !entry || sideDocumentId === rightEntry.id)
+    ? "right" : "left";
+  const sideEntry = sidePane === "right" ? rightEntry : entry;
+  const formKey = `${folderParam}/${documentParam}/${rightEntry?.id ?? ""}`;
   const form = openForm?.location === formKey ? openForm.kind : undefined;
 
-  function setForm(kind?: keyof typeof formLabels, target?: DocumentFolder) {
-    setOpenForm(kind ? { kind, location: formKey, target } : undefined);
+  function setForm(kind?: keyof typeof formLabels, target?: DocumentFolder, pane: Pane = "left") {
+    setOpenForm(kind ? { kind, location: formKey, target, pane } : undefined);
   }
 
-  function closeTab(id: string) {
-    setTabs((previous) => ({ ...previous, ids: previous.ids.filter((item) => item !== id) }));
-    setPinnedTabs((previous) => previous.filter((item) => item !== id));
-    if (entry?.id !== id) return;
-    const index = openTabs.findIndex((item) => item.id === id);
-    const next = openTabs[index + 1] ?? openTabs[index - 1];
-    window.history.pushState(null, "", next ? entryPath(next.id) : folderPath(folderId));
+  function updateTabs(pane: Pane, update: (tabs: PaneTabs) => PaneTabs) {
+    setPanes((previous) => ({ ...previous, [pane]: update(previous[pane]) }));
   }
 
-  function moveTab(id: string, direction: -1 | 1) {
-    const current = openTabs.findIndex((item) => item.id === id);
-    const neighbor = openTabs[current + direction];
-    if (!neighbor || current < 0) return;
-    setTabs((previous) => ({
-      ...previous,
-      ids: previous.ids.map((item) => item === id ? neighbor.id : item === neighbor.id ? id : item),
-    }));
+  function selectRight(id: string) {
+    setPanes((previous) => selectInPane(previous, "right", id));
+    setActivePane("right");
+  }
+
+  function visibleTabs(pane: Pane) {
+    return panes[pane].ids.flatMap((id) => visibleById.get(id) ?? []);
+  }
+
+  function renderTabs(pane: Pane, current: DocumentListing) {
+    const tabs = panes[pane];
+    const documents = visibleTabs(pane);
+    const ids = documents.map((item) => item.id);
+    function close(id?: string) {
+      const next = closeTabs(tabs, id, ids);
+      updateTabs(pane, () => next);
+      if (pane === "left" && current.id !== next.activeId) {
+        window.history.pushState(null, "", next.activeId ? entryPath(next.activeId) : folderPath(folderId));
+      }
+    }
+    return <DocumentTabs entries={documents} activeId={current.id} pinned={tabs.pinned}
+      onSelect={pane === "right" ? selectRight : undefined}
+      onClose={close} onCloseAll={() => close()}
+      onMove={(id, direction) => updateTabs(pane, (state) => moveTab(state, id, direction, ids))}
+      onPin={(id) => updateTabs(pane, (state) => togglePin(state, id))}
+      onCreate={current.folderId ? () => setForm("document", undefined, pane) : undefined} />;
   }
 
   function updateEntry(updated: DocumentEntry) {
@@ -238,48 +253,50 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     markRemoteReplacement(id);
   }
 
-  function openWiki(target: string, source: DocumentEntry, onRight: boolean) {
+  function openWiki(target: string, source: DocumentEntry, pane: Pane) {
     const [name, ...fragment] = target.split("#");
     if (!name.trim() && fragment.length) {
       const anchor = findMarkdownAnchor(drafts[source.id]?.body ?? source.body, fragment.join("#").trim());
       if (!anchor) return false;
-      setOutlineJump({ id: source.id, position: anchor.from });
+      setOutlineJump({ pane, id: source.id, position: anchor.from });
       return true;
     }
     const matching = matchWikiDocuments(embedDocuments, name);
     if (matching.length !== 1) return false;
     const match = matching[0];
     const anchor = fragment.join("#").trim();
-    setWikiAnchor(anchor ? { id: match.id, name: anchor } : undefined);
-    if (onRight && match.id !== entry?.id) setRightId(match.id);
+    setWikiAnchor(anchor ? { pane, id: match.id, name: anchor } : undefined);
+    if (pane === "right") selectRight(match.id);
     else if (match.id !== entry?.id) window.history.pushState(null, "", entryPath(match.id));
     return true;
   }
 
-  function renderPane(target: DocumentListing, onClose?: () => void) {
+  function renderPane(target: DocumentListing, pane: Pane, onClose?: () => void) {
     const loadedTarget = loadedDocument(target);
     if (!loadedTarget) return <div className="min-w-0 p-5">
       <p role="status">{openLoad.error ?? "文書を読み込み中…"}</p>
       {openLoad.error && <button type="button" className="mt-2 underline" onClick={openLoad.retry}>再試行</button>}
     </div>;
     return <DocumentPane key={target.id} entry={loadedTarget} draft={drafts[target.id]} conflict={conflicts[target.id]} error={errors[target.id]}
+      reading={panes[pane].readingIds.includes(target.id)}
+      onReadingChange={(reading) => updateTabs(pane, (tabs) => setReading(tabs, target.id, reading))}
       syncError={needsDocumentBody(target) && openLoad.error && <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />}
       saving={savingIds.has(target.id)} deleting={deletingId === target.id}
       recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
         <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
           onRecover={(record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
       ) : undefined}
-      renameRequest={renameRequest?.id === target.id ? renameRequest.version : undefined}
+      renameRequest={renameRequest?.pane === pane && renameRequest.id === target.id ? renameRequest.version : undefined}
       embedDocuments={embedDocuments}
-      headingJump={outlineJump?.id === target.id ? outlineJump : undefined}
-      onRename={() => renameDocument(target)}
-      anchor={wikiAnchor?.id === target.id ? wikiAnchor : undefined}
+      headingJump={outlineJump?.pane === pane && outlineJump.id === target.id ? outlineJump : undefined}
+      onRename={() => renameDocument(target, pane)}
+      anchor={wikiAnchor?.pane === pane && wikiAnchor.id === target.id ? wikiAnchor : undefined}
       onRenameConsumed={(version) => setRenameRequest((previous) =>
-        previous?.id === target.id && previous.version === version ? undefined : previous)}
+        previous?.pane === pane && previous.id === target.id && previous.version === version ? undefined : previous)}
       onHeadingJumpConsumed={(jump) => setOutlineJump((previous) => previous === jump ? undefined : previous)}
       onAnchorConsumed={(anchor) => setWikiAnchor((previous) => previous === anchor ? undefined : previous)}
       replacement={remoteReplacement[target.id]}
-      onOpenWiki={(link) => openWiki(link, loadedTarget, Boolean(onClose))}
+      onOpenWiki={(link) => openWiki(link, loadedTarget, pane)}
       onChange={(value) => change(loadedTarget, value)} onResume={resume} onAcceptRemote={(remote) => {
         markRemoteReplacement(remote.id);
         acceptRemote(remote);
@@ -300,16 +317,17 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       window.history.pushState(null, "", entryPath(target.id));
       return;
     }
-    setRightId(target.id);
+    selectRight(target.id);
   }
 
   function renameFolder(target: DocumentFolder) {
     setForm("rename", target);
   }
 
-  function renameDocument(target: DocumentSummary) {
-    setRenameRequest((previous) => ({ id: target.id, version: (previous?.version ?? 0) + 1 }));
-    if (documentParam !== target.id && rightEntry?.id !== target.id) window.history.pushState(null, "", entryPath(target.id));
+  function renameDocument(target: DocumentSummary, pane: Pane = activePane) {
+    setRenameRequest((previous) => ({ pane, id: target.id, version: (previous?.version ?? 0) + 1 }));
+    if (pane === "right") selectRight(target.id);
+    else if (documentParam !== target.id) window.history.pushState(null, "", entryPath(target.id));
   }
 
   async function deleteFolder(target: DocumentFolder) {
@@ -325,7 +343,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       if (new URLSearchParams(window.location.search).get("folder") === target.id) {
         window.history.replaceState(null, "", target.parentId ? folderPath(target.parentId) : documentsPath);
       }
-      setFolders((previous) => previous.filter((item) => item.id !== target.id));
+      startTransition(() => {
+        setFolders((previous) => previous.filter((item) => item.id !== target.id));
+      });
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : "フォルダを削除できませんでした。");
     } finally {
@@ -340,17 +360,24 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     setActionError("");
     try {
       await requestDocuments(`/${target.id}`, { method: "DELETE" });
+      const { panes, visibleById } = latest.current;
+      const visibleLeft = panes.left.ids.filter((id) => visibleById.has(id));
+      const visibleRight = panes.right.ids.filter((id) => visibleById.has(id));
       if (new URLSearchParams(window.location.search).get("document") === target.id) {
-        window.history.replaceState(null, "", rightEntry ? entryPath(rightEntry.id) : folderPath(target.folderId));
+        const next = closeTabs(panes.left, target.id, visibleLeft);
+        window.history.replaceState(null, "", next.activeId ? entryPath(next.activeId) : folderPath(target.folderId));
       }
-      setRightId((previous) => previous === target.id || previous === rightEntry?.id && entry?.id === target.id ? undefined : previous);
+      startTransition(() => {
+        setPanes((previous) => removeDocument(previous, target.id, { left: visibleLeft, right: visibleRight }));
+        setEntries((previous) => previous.filter((item) => item.id !== target.id));
+      });
+      setRenameRequest((previous) => previous?.id === target.id ? undefined : previous);
+      setOutlineJump((previous) => previous?.id === target.id ? undefined : previous);
+      setSideDocumentId((previous) => previous === target.id ? undefined : previous);
       if (!purgeDrafts(target.id)) {
         setActionError("文書を削除しましたが、このブラウザーに保存された下書きを消去できなかった可能性があります。");
       }
-      setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => id !== target.id) }));
-      setPinnedTabs((previous) => previous.filter((id) => id !== target.id));
       setWikiAnchor((previous) => previous?.id === target.id ? undefined : previous);
-      setEntries((previous) => previous.filter((item) => item.id !== target.id));
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : "文書を削除できませんでした。");
     } finally {
@@ -365,11 +392,13 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       return;
     }
     if (form === "document") {
+      const folderId = openForm?.pane === "right" ? rightEntry?.folderId : entry?.folderId ?? folder?.id;
       if (!folderId) throw new Error("文書を作る保管庫を開いてください。");
       const { data } = await requestDocuments("", { method: "POST", body: JSON.stringify({ folderId, title: name }) });
       const created: DocumentEntry = data;
       setEntries((previous) => [...previous, created]);
-      window.history.pushState(null, "", entryPath(created.id));
+      if (openForm?.pane === "right") selectRight(created.id);
+      else window.history.pushState(null, "", entryPath(created.id));
       return;
     }
     if (form === "rename" && openForm?.target) {
@@ -399,7 +428,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       </div>}
       {form && !isMissing && (
         <div className="mx-auto max-w-lg px-4 pt-4">
-          <NameForm key={`${formKey}/${form}/${openForm?.target?.id ?? ""}`} label={formLabels[form]} initialName={openForm?.target?.name}
+          <NameForm key={`${formKey}/${openForm?.pane}/${form}/${openForm?.target?.id ?? ""}`} label={formLabels[form]} initialName={openForm?.target?.name}
             onSubmit={submitName} onClose={() => setForm(undefined)} />
         </div>
       )}
@@ -429,24 +458,14 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
           folders={workspaceFolders}
           entries={searchableEntries}
           folderId={folderId} documentId={entry?.id}
-          rightDocumentId={rightEntry?.id} rightPane={rightEntry && renderPane(rightEntry, () => {
-            if (sideDocumentId === rightEntry.id) setSideDocumentId(undefined);
-            setRightId(undefined);
+          activePane={activePane} onActivate={setActivePane}
+          onSelectDocument={activePane === "right" && rightEntry ? (item) => selectRight(item.id) : undefined}
+          rightDocumentId={rightEntry?.id} rightPane={rightEntry && renderPane(rightEntry, "right", () => {
+            setSideDocumentId(undefined);
+            updateTabs("right", () => emptyTabs);
           })}
-          tabs={entry && <DocumentTabs entries={openTabs} activeId={entry.id} onClose={closeTab}
-            pinned={pinnedTabs} onMove={moveTab}
-            onPin={(id) => setPinnedTabs((previous) => previous.includes(id)
-              ? previous.filter((item) => item !== id) : [...previous, id])}
-            onCreate={folderId ? () => setForm("document") : undefined}
-            onCloseAll={() => {
-              const closing = openTabs.filter((item) => !pinnedTabs.includes(item.id));
-              setTabs((previous) => ({ ...previous, ids: previous.ids.filter((id) => !closing.some((item) => item.id === id)) }));
-              if (pinnedTabs.includes(entry.id)) return;
-              setRightId(undefined);
-              setSideDocumentId(undefined);
-              const next = openTabs.find((item) => pinnedTabs.includes(item.id));
-              window.history.pushState(null, "", next ? entryPath(next.id) : folderPath(folderId));
-            }} />}
+          tabs={entry && renderTabs("left", entry)}
+          rightTabs={rightEntry && renderTabs("right", rightEntry)}
           sideControls={sideEntry && <>
             <button type="button" className="ml-auto hidden rounded px-2 py-1 hover:bg-slate-200 lg:block"
               aria-expanded={sideOpen !== false} aria-controls={historyPanelId}
@@ -459,19 +478,21 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
             <DocumentSidePanel id={historyPanelId} title={vaultPanel ? vault?.name ?? "保管庫" : sideTitle}
               desktopOnly={sideOpen === undefined} onClose={() => setSideOpen(false)}
               view={sideView} onViewChange={setSideView}
-              documentOptions={!vaultPanel && entry && rightEntry ? [entry, rightEntry] : undefined}
+              documentOptions={!vaultPanel && entry && rightEntry && entry.id !== rightEntry.id ? [entry, rightEntry] : undefined}
               documentId={sideEntry.id} onDocumentChange={setSideDocumentId}>
               {sideView === "outline" && sideEntry.body !== undefined && <MarkdownNavigation body={drafts[sideEntry.id]?.body ?? sideEntry.body} mode="outline"
-                onJump={(position) => setOutlineJump({ id: sideEntry.id, position })} />}
+                onJump={(position) => setOutlineJump({ pane: sidePane, id: sideEntry.id, position })} />}
               {sideView === "backlinks" && !missingWorkspace && <DocumentBacklinks current={sideEntry}
+                onSelectDocument={sidePane === "right" ? (item) => selectRight(item.id) : undefined}
                 entries={embedDocuments} />}
               {sideView === "outgoing" && sideBody !== undefined && <DocumentOutgoingLinks key={sideEntry.id}
                 id={sideEntry.id} body={sideBody} entries={embedDocuments}
-                onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sideEntry.id === rightEntry?.id)}
+                onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sidePane)}
                 onChange={deletingId === sideEntry.id ? undefined : (body) => {
                   if (savedSideEntry) change(savedSideEntry, { title: sideTitle, body });
                 }} />}
               {(sideView === "tags" || sideView === "properties") && <DocumentVaultMetadata key={sideView} mode={sideView}
+                onSelectDocument={activePane === "right" && rightEntry ? (item) => selectRight(item.id) : undefined}
                 entries={embedDocuments} />}
               {sideView === "fileProperties" && sideBody !== undefined && <MarkdownProperties key={sideEntry.id}
                 source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={deletingId === sideEntry.id ? undefined : (source) => {
@@ -494,7 +515,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
                 onRefreshDocument={() => refreshDocument(sideEntry.id)}
                 onRestore={(restored) => {
                   markRemoteReplacement(restored.id);
-                  updateEntry(restored);
+                  acceptRemote(restored);
                 }} />}
               {sideView !== "pdf" && needsDocumentBody(sideEntry) && openLoad.error
                 ? <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />
@@ -512,7 +533,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
             });
           }}>
           {entry ? (
-            renderPane(entry)
+            renderPane(entry, "left")
           ) : (
             <div>
               <div className="flex flex-wrap items-center justify-between gap-3">

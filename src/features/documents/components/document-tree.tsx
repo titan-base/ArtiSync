@@ -16,6 +16,7 @@ type TreeProps = {
   folderId: string | null;
   documentId?: string;
   rightDocumentId?: string;
+  onSelectDocument?: DocumentFileAction;
   onOpenRight: DocumentFileAction;
   onRename: FolderAction;
   onDelete: FolderAction;
@@ -75,7 +76,7 @@ export function DocumentTree({ vault, onCreate, onBodySearch, searchStatus, onRe
               {matches.map((entry) => (
                 <li key={entry.id}>
                   <DocumentTreeFile entry={entry} active={props.documentId === entry.id} openOnRight={props.rightDocumentId === entry.id}
-                    onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
+                    onSelectDocument={props.onSelectDocument} onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
                     onPlace={(item) => props.onPlace({ kind: "entries", item })} />
                   <p className="px-2 text-xs text-slate-500">
                     {getFolderTrail(props.folders, entry.folderId).map((folder) => folder.name).join(" / ") || "未分類の文書"}
@@ -119,7 +120,7 @@ function TreeBranch({ parentId, activeFolderIds, ...props }: TreeProps & {
         <li key={entry.id}>
           <DocumentTreePlacement kind="entries" id={entry.id} parentId={parentId} onDropPlacement={props.onDropPlacement}>
             <DocumentTreeFile entry={entry} active={props.documentId === entry.id} openOnRight={props.rightDocumentId === entry.id}
-              onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
+              onSelectDocument={props.onSelectDocument} onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
               onPlace={(item) => props.onPlace({ kind: "entries", item })} />
           </DocumentTreePlacement>
         </li>

@@ -17,10 +17,16 @@ export function onDocumentListMessage(message: unknown, synchronize: () => void)
   if (message !== documentChangesTabId) synchronize();
 }
 
-export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: DocumentSummary[], loaded?: DocumentEntry) => void) {
+export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?: DocumentSummary[], loaded?: DocumentEntry) => void) {
   const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
-  const refresh = useCallback(async (id?: string) => {
-    if (!id && pending.current?.documentId) return;
+  const generation = useRef(0);
+  const needsSync = useRef(false);
+  const refresh = useCallback(async function refresh(id?: string): Promise<DocumentEntry | undefined> {
+    if (!id && pending.current?.documentId) {
+      needsSync.current = true;
+      return;
+    }
+    const started = ++generation.current;
     pending.current?.controller.abort();
     const controller = new AbortController();
     pending.current = { controller, documentId: id };
@@ -30,19 +36,35 @@ export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: 
         id ? fetchDocumentContents([id], controller.signal) : [],
       ]);
       if (!controller.signal.aborted) {
-        apply(list.data.folders, list.data.entries, loaded);
+        if (generation.current === started) {
+          apply(list.data.folders, list.data.entries, loaded);
+        } else {
+          needsSync.current = true;
+          apply(undefined, undefined, loaded);
+        }
         return loaded;
       }
     } catch (error) {
       if (id || !controller.signal.aborted) throw error;
     } finally {
-      if (pending.current?.controller === controller) pending.current = undefined;
+      if (pending.current?.controller === controller) {
+        pending.current = undefined;
+        if (needsSync.current) {
+          needsSync.current = false;
+          void refresh().catch(() => undefined);
+        }
+      }
     }
   }, [apply]);
 
   useEffect(() => {
     const invalidate = () => {
-      if (!pending.current || pending.current.documentId) return;
+      generation.current++;
+      if (!pending.current) return;
+      if (pending.current.documentId) {
+        needsSync.current = true;
+        return;
+      }
       pending.current.controller.abort();
       pending.current = undefined;
     };
@@ -59,6 +81,7 @@ export function useDocumentListSync(apply: (folders: DocumentFolder[], entries: 
     window.addEventListener("focus", synchronize);
     window.addEventListener(documentChangesChannel, invalidate);
     return () => {
+      needsSync.current = false;
       pending.current?.controller.abort();
       pending.current = undefined;
       try { channel?.close(); } catch { /* The channel may be unavailable. */ }

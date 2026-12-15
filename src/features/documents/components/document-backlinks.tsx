@@ -4,7 +4,11 @@ import { entryPath } from "../navigation/document-navigation";
 import { matchWikiDocuments, wikiLinkTargets } from "../markdown/markdown-extensions";
 import { DocumentLink } from "./document-link";
 
-export function DocumentBacklinks({ current, entries }: { current: DocumentSummary; entries: DocumentListing[] }) {
+export function DocumentBacklinks({ current, entries, onSelectDocument }: {
+  entries: DocumentListing[];
+  current: DocumentSummary;
+  onSelectDocument?: (entry: DocumentSummary) => void;
+}) {
   const links = useMemo(() => {
     return entries.filter((entry) => entry.id !== current.id && entry.body !== undefined &&
       [...wikiLinkTargets(entry.body)].some((target) => {
@@ -15,7 +19,7 @@ export function DocumentBacklinks({ current, entries }: { current: DocumentSumma
   return links.length ? (
     <ul className="space-y-1 text-sm">
       {links.map((entry) => <li key={entry.id}>
-        <DocumentLink href={entryPath(entry.id)} className="block break-words rounded px-2 py-1.5 text-violet-800 hover:bg-violet-100">
+        <DocumentLink href={entryPath(entry.id)} onSelectDocument={onSelectDocument ? () => onSelectDocument(entry) : undefined} className="block break-words rounded px-2 py-1.5 text-violet-800 hover:bg-violet-100">
           {entry.title}
         </DocumentLink>
       </li>)}

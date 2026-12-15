@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
 import type { DocumentListing, DocumentFolder } from "@/server/domain/documents/documents";
+import type { Pane } from "../navigation/document-pane-state";
 import { DocumentTree } from "./document-tree";
 import type { FolderAction } from "./folder-menu";
 import type { DocumentFileAction } from "./document-tree-file";
 import type { PlacementTarget } from "./document-placement-form";
 import type { PlaceDocument } from "./document-tree-placement";
 
-export function DocumentWorkspace({ vault, folders, entries, folderId, documentId, rightDocumentId, rightPane, sidePanel, sideControls, tabs, onBodySearch, searchStatus, onRetrySearch, onOpenRight, onCreate, onRename, onDelete, onRenameDocument, onDeleteDocument, onPlace, onDropPlacement, children }: {
+export function DocumentWorkspace({ vault, folders, entries, folderId, documentId, rightDocumentId, rightPane, sidePanel, sideControls, tabs, rightTabs, activePane, onActivate, onBodySearch, searchStatus, onRetrySearch, onSelectDocument, onOpenRight, onCreate, onRename, onDelete, onRenameDocument, onDeleteDocument, onPlace, onDropPlacement, children }: {
   vault?: DocumentFolder;
   folders: DocumentFolder[];
   entries: DocumentListing[];
@@ -17,9 +18,13 @@ export function DocumentWorkspace({ vault, folders, entries, folderId, documentI
   sidePanel?: ReactNode;
   sideControls?: ReactNode;
   tabs?: ReactNode;
+  rightTabs?: ReactNode;
+  activePane: Pane;
+  onActivate: (pane: Pane) => void;
   onBodySearch: (active: boolean) => void;
   searchStatus?: string;
   onRetrySearch?: () => void;
+  onSelectDocument?: DocumentFileAction;
   onOpenRight: DocumentFileAction;
   onCreate: (kind: "folder" | "document") => void;
   onRename: FolderAction;
@@ -31,6 +36,15 @@ export function DocumentWorkspace({ vault, folders, entries, folderId, documentI
   children: ReactNode;
 }) {
   const [showTree, setShowTree] = useState<boolean>();
+
+  function paneProps(pane: Pane) {
+    return {
+      onPointerDownCapture: () => onActivate(pane),
+      onFocusCapture: () => onActivate(pane),
+      className: "flex min-h-0 min-w-0 flex-1 flex-col bg-white " +
+        (rightPane ? activePane === pane ? "border-t-2 border-t-violet-500" : "border-t-2 border-t-transparent" : ""),
+    };
+  }
 
   return (
     <>
@@ -46,16 +60,21 @@ export function DocumentWorkspace({ vault, folders, entries, folderId, documentI
           <h2 className="mb-3 px-2 text-sm font-semibold text-slate-800">ファイル</h2>
           <DocumentTree vault={vault} folders={folders} entries={entries} folderId={folderId} documentId={documentId}
             onBodySearch={onBodySearch} searchStatus={searchStatus} onRetrySearch={onRetrySearch}
-            rightDocumentId={rightDocumentId} onOpenRight={onOpenRight}
+            rightDocumentId={rightDocumentId} onSelectDocument={onSelectDocument} onOpenRight={onOpenRight}
             onCreate={onCreate} onRename={onRename} onDelete={onDelete}
             onRenameDocument={onRenameDocument} onDeleteDocument={onDeleteDocument} onPlace={onPlace} onDropPlacement={onDropPlacement} />
         </aside>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {tabs}
             <div className={`min-h-0 min-w-0 flex-1 ${rightPane ? "grid grid-rows-2 divide-y divide-slate-200 md:grid-cols-2 md:grid-rows-1 md:divide-x md:divide-y-0" : "flex"}`}>
-              <div className={`flex min-h-0 min-w-0 flex-1 flex-col bg-white ${documentId ? "" : "overflow-y-auto overscroll-contain p-5 sm:p-8"}`}>{children}</div>
-              {rightPane}
+              <div {...paneProps("left")}>
+                {tabs}
+                {documentId ? children : <div className="overflow-y-auto overscroll-contain p-5 sm:p-8">{children}</div>}
+              </div>
+              {rightPane && <div {...paneProps("right")}>
+                {rightTabs}
+                {rightPane}
+              </div>}
             </div>
           </div>
           {sidePanel}

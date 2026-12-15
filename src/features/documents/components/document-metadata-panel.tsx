@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { DocumentListing } from "@/server/domain/documents/documents";
+import type { DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
 import { documentMetadata } from "../markdown/document-metadata";
 import { entryPath } from "../navigation/document-navigation";
 import { documentOutgoingLinks, unlinkedMentionFinder } from "../markdown/markdown-extensions";
@@ -58,7 +58,11 @@ export function DocumentOutgoingLinks({ id, body, entries, onOpen, onChange }: {
   );
 }
 
-export function DocumentVaultMetadata({ entries, mode }: { entries: DocumentListing[]; mode: "tags" | "properties" }) {
+export function DocumentVaultMetadata({ entries, mode, onSelectDocument }: {
+  entries: DocumentListing[];
+  mode: "tags" | "properties";
+  onSelectDocument?: (entry: DocumentSummary) => void;
+}) {
   const [query, setQuery] = useState("");
   const [order, setOrder] = useState("name");
   const [nested, setNested] = useState(true);
@@ -99,7 +103,7 @@ export function DocumentVaultMetadata({ entries, mode }: { entries: DocumentList
             {group.kinds.size > 0 && <span className="ml-2 text-xs text-slate-600">{[...group.kinds].join("・")}</span>}
           </summary>
           <ul>{[...group.documents.values()].map(entry => <li key={entry.id}>
-            <DocumentLink href={entryPath(entry.id)} className="block break-words rounded px-2 py-1 text-violet-800 hover:bg-violet-100">{entry.title}</DocumentLink>
+            <DocumentLink href={entryPath(entry.id)} onSelectDocument={onSelectDocument ? () => onSelectDocument(entry) : undefined} className="block break-words rounded px-2 py-1 text-violet-800 hover:bg-violet-100">{entry.title}</DocumentLink>
           </li>)}</ul>
         </details>
       ))}
