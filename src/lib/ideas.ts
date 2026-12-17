@@ -26,7 +26,9 @@ export const tree = z.array(z.discriminatedUnion("kind", [
   file.extend({
     kind: z.literal("board"),
     nodes: z.array(idea).max(3000),
-    groups: z.array(z.object({ id: z.uuid(), name: groupName })).max(1000),
+    groups: z.array(z.object({
+      id: z.uuid(), name: groupName, parent: z.uuid().nullish(),
+    })).max(1000),
     edges: z.array(z.object({
       source: z.uuid(),
       target: z.uuid(),
@@ -54,6 +56,18 @@ export const tree = z.array(z.discriminatedUnion("kind", [
     const groups = new Set(item.groups.map(g => g.id));
     if (nodes.size !== item.nodes.length || groups.size !== item.groups.length ||
         item.nodes.some(n => groups.has(n.id) || (n.group && !groups.has(n.group)))) return false;
+    const parents = new Map(item.groups.map(g => [g.id, g.parent]));
+    const verified = new Set<string>();
+    for (const group of item.groups) {
+      const ancestors = new Set<string>();
+      let id: string | null | undefined = group.id;
+      while (id && !verified.has(id)) {
+        if (!parents.has(id) || ancestors.has(id)) return false;
+        ancestors.add(id);
+        id = parents.get(id);
+      }
+      ancestors.forEach(key => verified.add(key));
+    }
     const pairs = new Set<string>();
     for (const { source, target } of item.edges) {
       const key = [source, target].sort().join("/");
