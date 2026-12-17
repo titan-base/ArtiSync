@@ -4,6 +4,7 @@ import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
 const hooks = registerTypeScriptHooks();
 const { descendants, moveItem } = await import("../src/features/ideas/files.ts");
+const { groupFrames, groupSelection, moveMembers, pruneGroups, ungroup } = await import("../src/features/ideas/groups.ts");
 const { tree, idea, maxProjectBytes, projectName } = await import("../src/lib/ideas.ts");
 const { createIdeaService } = await import("../src/server/application/ideas/projects.ts");
 const { createIdeaRoutes } = await import("../src/server/presentation/routes/ideas.ts");
@@ -15,6 +16,39 @@ const node = { id: id(), title: "通知", x: 1, y: 2, body: "", category: "", gr
 const second = { ...node, id: id() };
 const edge = { source: node.id, target: second.id };
 const board = { ...folder, kind: "board", id: id(), nodes: [node, second], edges: [edge], groups: [] };
+
+test("既存のグループ同士をまとめ、親の移動と解除で子の構成、内容、接続を維持する", () => {
+  const a = id(), b = id(), outer = id();
+  const original = { ...board,
+    groups: [{ id: a, name: "企画" }, { id: b, name: "実装" }],
+    nodes: [{ ...node, group: a, body: "内容\n詳細" }, { ...second, group: b, x: 350 }],
+  };
+  const nested = groupSelection(original, [a, b], outer, "全体");
+  const [saved] = tree.parse([pruneGroups(nested)]);
+  assert.equal(saved.groups.length, 3);
+  assert.equal(saved.groups[0].parent, outer);
+  assert.equal(saved.groups[1].parent, outer);
+  const frames = groupFrames(saved.groups, saved.nodes, () => 48);
+  const parent = frames.get(outer);
+  assert.ok(parent.y < frames.get(a).y);
+  assert.ok(parent.width > frames.get(b).width);
+  const moved = moveMembers(saved, frames, { [outer]: { x: parent.x + 22, y: parent.y - 30 } });
+  assert.deepEqual(moved, original.nodes.map(n => ({ ...n, x: n.x + 22, y: n.y - 30 })));
+  const restored = ungroup({ ...saved, nodes: moved }, saved.groups[2]);
+  assert.deepEqual(restored.nodes, moved);
+  assert.deepEqual(restored.edges, original.edges);
+  assert.deepEqual(restored.groups.map(g => g.parent), [null, null]);
+  assert.equal(groupSelection(saved, [a, outer], id(), "循環"), undefined);
+  assert.deepEqual(pruneGroups({ ...saved, nodes: [] }).groups, []);
+});
+
+test("グループの自己参照・循環・存在しない親を拒否する", () => {
+  const a = id(), b = id();
+  for (const parent of [a, b, id()]) {
+    const groups = [{ id: a, name: "A", parent }, { id: b, name: "B", parent: a }];
+    assert.equal(tree.safeParse([{ ...board, groups }]).success, false);
+  }
+});
 
 test("上下左右の接続位置を保持し、位置指定のない既存の線も読み込める", () => {
   const sides = ["left", "right", "top", "bottom"];
@@ -143,6 +177,9 @@ test("保存結果はHTTPに依存せず同じ操作IDの再送で版を進め�
 test("フォルダ前後、配下、末尾への移動と循環の拒否", () => {
   const child = { ...folder, parent: folder.id, id: id() };
   const files = [folder, child, board];
+  for (const zone of ["before", "after"]) {
+    assert.equal(moveItem(files, board.id, child.id, { id: id(), zone }), files);
+  }
   assert.deepEqual([...descendants(files, folder.id)], [folder.id, child.id]);
   assert.equal(moveItem(files, folder.id, child.id), files);
   const before = moveItem(files, board.id, null, { id: folder.id, zone: "before" });
