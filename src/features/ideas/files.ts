@@ -27,9 +27,12 @@ export function moveItem(files: Item[], id: string, parent: string | null, drop?
   if (parent && (descendants(files, id).has(parent) ||
     !files.some(f => f.id === parent && !f.deleted && f.kind === "folder"))) return files;
   const next = files.filter(f => f.id !== id);
-  const index = drop && (drop.zone === "before" || drop.zone === "after")
-    ? next.findIndex(f => f.id === drop.id) + Number(drop.zone === "after")
-    : next.length;
+  let index = next.length;
+  if (drop && (drop.zone === "before" || drop.zone === "after")) {
+    index = next.findIndex(f => f.id === drop.id && !f.deleted);
+    if (index < 0) return files;
+    if (drop.zone === "after") index++;
+  }
   next.splice(index, 0, { ...item, parent });
   if (parent === item.parent && next.every((f, i) => f.id === files[i].id)) return files;
   return next;

@@ -55,7 +55,7 @@ export function createSaveQueue(
     latest = files;
     clearTimeout(timer);
     if (!debounce) return void flush();
-    notify("waiting");
+    if (!sending) notify("waiting");
     timer = setTimeout(flush, 350);
   }
 

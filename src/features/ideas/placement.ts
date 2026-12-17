@@ -12,6 +12,26 @@ export function cardHeight({ title = "", body, category, measuredHeight }: Conte
 
 type Point = { x: number; y: number };
 
+// 詳細を除いた表示領域に収める。収まっている軸は動かさない。
+export function revealCard(view: Point & { zoom: number }, card: Point & { width: number; height: number },
+  area: { width: number; height: number }) {
+  const margin = 16;
+  const minZoom = Math.min(view.zoom, 0.5);
+  const zoom = Math.max(minZoom, Math.min(view.zoom,
+    (area.width - margin * 2) / card.width, (area.height - margin * 2) / card.height));
+  function axis(offset: number, position: number, size: number, limit: number) {
+    const start = position * view.zoom + offset;
+    const max = Math.max(margin, limit - size * zoom - margin);
+    if (zoom === view.zoom && start >= margin && start <= max) return offset;
+    return Math.max(margin, Math.min(start, max)) - position * zoom;
+  }
+  return {
+    x: axis(view.x, card.x, card.width, area.width),
+    y: axis(view.y, card.y, card.height, area.height),
+    zoom,
+  };
+}
+
 // 中心から右、下、左、上の順に一周ずつ広げる。
 function* spiral(origin: Point, stepY: number) {
   let { x, y } = origin;
