@@ -5,9 +5,10 @@ import { tree, maxProjectBytes, type Item } from "@/lib/ideas";
 import type { Project } from "@/server/domain/ideas/projects";
 import { descendants, expandDestination, moveItem, type Drop } from "../files";
 import { ideasPath } from "../paths";
-import { Canvas } from "./canvas";
+import { Canvas, type CanvasHandle } from "./canvas";
 import { Popup, useDialog } from "./dialog";
 import { useSave } from "./use-save";
+import { setDetailsOpen, useDetailsOpen } from "./use-details";
 import "./ideas.css";
 
 type Props = {
@@ -20,6 +21,8 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
   const [folder, setFolder] = useState<string | null | undefined>();
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [sidebar, setSidebar] = useState(true);
+  const detailsOpen = useDetailsOpen();
+  const canvas = useRef<CanvasHandle>(null);
   const [dirty, setDirty] = useState(false);
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number }>();
   const [drag, setDrag] = useState<string>();
@@ -140,7 +143,9 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
   }
 
   function move(id: string, parent: string | null, target?: Drop) {
-    if (save(moveItem(files, id, parent, target))) setCollapsed(collapsed.filter(x => x !== parent));
+    if (save(moveItem(files, id, parent, target))) {
+      setCollapsed(previous => expandDestination(visible, previous, parent));
+    }
   }
 
   function dropTarget(item?: Item) {
@@ -216,6 +221,13 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
       {editable && <button onClick={() => dirty ? show({ title: "先に入力を適用してください" }) : flush()}>
         {status.startsWith("未保存") ? "再試行" : "保存"}
       </button>}
+      <button aria-expanded={detailsOpen} aria-controls="idea-details"
+        onClick={() => {
+          if (detailsOpen && canvas.current) canvas.current.collapseDetails();
+          else setDetailsOpen(!detailsOpen);
+        }}>
+        {detailsOpen ? "詳細をたたむ ›" : "‹ 詳細を開く"}
+      </button>
     </header>
     <div className="flex min-h-0 flex-1">
       {sidebar && <aside className="file-tree">
@@ -231,11 +243,19 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
         {rows(null)}
         {drag && <div className="drop-end" {...dropTarget()}>直下の末尾へ移動</div>}
       </aside>}
-      {board?.kind === "board" ? <Canvas key={board.id} board={board} author={author}
-        canEdit={editable} setDirty={setDirty}
+      {board?.kind === "board" ? <Canvas ref={canvas} key={board.id} board={board} author={author}
+        canEdit={editable} setDirty={setDirty} detailsOpen={detailsOpen}
         change={(next, debounce) => save(files.map(f => f.id === next.id ? next : f), debounce)} /> :
-        <div className="m-auto p-6">{visible.some(f => f.kind === "board") ?
-          "左側からボードを選択してください" : editable ? "「＋ ボード」から最初のボードを作成してください" : "まだボードがありません"}</div>}
+        <section className="flex min-h-0 min-w-0 flex-1">
+          <div className="canvas-layout flex min-h-0 flex-1">
+            <div className="m-auto p-6">{visible.some(f => f.kind === "board") ?
+              "左側からボードを選択してください" : editable ? "「＋ ボード」から最初のボードを作成してください" : "まだボードがありません"}</div>
+            {detailsOpen && <aside id="idea-details" className="details">
+              <strong>アイデアの詳細</strong>
+              <p className="mt-4 text-slate-500">ボードを開いてアイデアを選択してください。</p>
+            </aside>}
+          </div>
+        </section>}
     </div>
     {editable && menu && <Popup x={menu.x} y={menu.y} close={() => setMenu(undefined)}>
       <button onClick={() => show({ title: "名前を変更", field: "name", value: menu.item.name,

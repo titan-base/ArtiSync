@@ -1,12 +1,23 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Handle, Position, ConnectionMode,
   type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { groupFrames, groupHierarchy, groupSelection, moveMembers, pruneGroups, separateGroups, ungroup } from "../groups";
 import { Popup, useDialog } from "./dialog";
-import { width, cardHeight, nextPosition } from "../placement";
+import { setDetailsOpen } from "./use-details";
+import { width, cardHeight, nextPosition, revealCard } from "../placement";
 import { connectionSide, idea, type Idea, type Board } from "@/lib/ideas";
 
-type Props = { board: Board; author: string; canEdit?: boolean; change: (b: Board, debounce?: boolean) => boolean; setDirty: (v: boolean) => void };
+export type CanvasHandle = { collapseDetails: () => void };
+type Props = {
+  ref?: React.Ref<CanvasHandle>;
+  board: Board;
+  author: string;
+  canEdit?: boolean;
+  detailsOpen?: boolean;
+  change: (b: Board, debounce?: boolean) => boolean;
+  setDirty: (v: boolean) => void;
+};
 type Point = { x: number; y: number };
 type Mode = "title" | "body" | "details";
 type CardNode = Node<{ content: React.ReactNode }, "card">;
@@ -15,8 +26,29 @@ function Card({ data }: NodeProps<CardNode>) {
   return data.content;
 }
 const nodeTypes = { card: Card };
+const inlineWidth = 304;
 
-export function Canvas({ board, author, change, setDirty, canEdit = true }: Props) {
+// React Flow の初回計測でノードの visibility が切り替わった直後にフォーカスする。
+function focusNewTitle(input: HTMLInputElement | null) {
+  if (!input) return;
+  const node = input.closest(".react-flow__node");
+  const observer = new MutationObserver(focus);
+  function stop() {
+    observer.disconnect();
+    document.removeEventListener("pointerdown", stop, true);
+  }
+  function focus() {
+    if (!input?.isConnected) return stop();
+    input.focus({ preventScroll: true });
+    if (document.activeElement === input) stop();
+  }
+  if (node) observer.observe(node, { attributes: true, attributeFilter: ["style"] });
+  document.addEventListener("pointerdown", stop, true);
+  focus();
+  return stop;
+}
+
+export function Canvas({ ref, board, author, change, setDirty, canEdit = true, detailsOpen = true }: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CardNode> | null>(null);
   const [selected, select] = useState<string[]>([]);
@@ -24,7 +56,7 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
   const [positions, setPositions] = useState<Record<string, Point>>({});
   const [filter, setFilter] = useState("");
   const [quick, setQuick] = useState("");
-  const [draft, edit] = useState<Idea>();
+  const [editing, edit] = useState<Idea>();
   const [mode, setMode] = useState<Mode>("details");
   const [target, setTarget] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -35,23 +67,45 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
   const { show, dialog } = useDialog();
   const section = useRef<HTMLElement>(null);
   const { groups, edges, nodes } = board;
+  const categoryListId = useId();
+  const hierarchy = useMemo(() => groupHierarchy(groups), [groups]);
   const categories = Array.from(new Set(nodes.map(n => n.category || "未分類")));
   const chosen = nodes.filter(n => selected.includes(n.id));
+  // 詳細を開いただけならドラッグや複数選択を許可し、移動後の座標も追従させる。
+  const draft = editing ?? (selected.length === 1 ? chosen[0] : undefined);
   const current = nodes.find(n => n.id === draft?.id);
 
   function hasChanges(value: Idea, link: string) {
-    return !current || !!link || value.title !== current.title || value.body !== current.body ||
+    if (!current) return Boolean(value.title || value.body || value.category || value.group || link);
+    return !!link || value.title !== current.title || value.body !== current.body ||
       value.category !== current.category || value.group !== current.group;
   }
   const modified = !!draft && hasChanges(draft, target);
   const quickTitle = idea.shape.title.safeParse(quick);
   function commit(next: Board, debounce = false) {
     if (!canEdit) return false;
-    const used = new Set(next.nodes.map(n => n.group));
-    return change({ ...next, groups: next.groups.filter(g => used.has(g.id)) }, debounce);
+    const clean = pruneGroups(next);
+    const changed = new Set<string>();
+    const existing = new Set(groups.map(g => g.id));
+    for (const group of clean.groups) if (!existing.has(group.id)) changed.add(group.id);
+    const previous = new Map(nodes.map(n => [n.id, n]));
+    for (const n of clean.nodes) {
+      const old = previous.get(n.id);
+      if (n.group && (!old || n.x !== old.x || n.y !== old.y || n.group !== old.group ||
+          n.title !== old.title || n.body !== old.body || n.category !== old.category)) changed.add(n.group);
+    }
+    if (!changed.size) return change(clean, debounce);
+    return change(separateGroups(clean, n => {
+      const old = previous.get(n.id);
+      return old && old.title === n.title && old.body === n.body && old.category === n.category
+        ? sizes[n.id]?.height ?? cardHeight(n) : cardHeight(n);
+    }, changed), debounce);
   }
 
   function close() {
+    if (draft && !current) select([]);
+    setMode("details");
+    setFocusCategory(false);
     edit(undefined);
     setDirty(false);
     setTarget("");
@@ -63,23 +117,43 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
     show({ title: "未適用の入力を破棄しますか？", danger: true, action: "破棄する", submit: action });
   }
 
+  useImperativeHandle(ref, () => ({
+    collapseDetails() {
+      if (mode !== "details" || !editing) return setDetailsOpen(false);
+      discardThen(() => {
+        close();
+        setDetailsOpen(false);
+      });
+    },
+  }));
+
   function updateDraft(next: Idea, nextTarget = target) {
     if (!canEdit) return;
-    edit(next);
+    const dirty = hasChanges(next, nextTarget);
+    edit(mode === "details" && !dirty ? undefined : next);
     setTarget(nextTarget);
-    setDirty(hasChanges(next, nextTarget));
+    setDirty(dirty);
     setErrors({});
   }
 
   function begin(n: Idea, kind: Mode, category = false) {
     if (!canEdit && kind !== "details") return;
+    if (kind === "details") {
+      setDetailsOpen(true);
+      if (category) requestAnimationFrame(() => section.current?.querySelector<HTMLInputElement>('[name="category"]')?.focus());
+    }
+    if (draft?.id === n.id) {
+      setMode(kind);
+      setFocusCategory(category);
+      if (kind !== "details") edit(draft);
+      return;
+    }
     discardThen(() => {
       close();
       select([n.id]);
       setMode(kind);
       setFocusCategory(category);
-      edit(n);
-      setDirty(!nodes.some(x => x.id === n.id));
+      if (kind !== "details") edit(n);
     });
   }
 
@@ -108,13 +182,35 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
     if (commit({ ...board, nodes: [...nodes, n] })) setQuick("");
   }
 
+  function handleDirectKey(e: React.KeyboardEvent<HTMLElement>) {
+    e.stopPropagation();
+    if (!draft || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") return discardThen(close);
+    const field = e.target;
+    if (e.key !== "Enter" || !(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+    if (field.name === "category" && !e.ctrlKey && !e.metaKey) return;
+    if (field.name === "body" && e.shiftKey) return;
+    e.preventDefault();
+    if (e.repeat || !canEdit) return;
+    if (field.name === "title" && !e.ctrlKey && !e.metaKey) {
+      const title = idea.shape.title.safeParse(draft.title);
+      if (!title.success) return setErrors({ title: title.error.issues[0].message });
+      e.currentTarget.querySelector("textarea")?.focus();
+      return;
+    }
+    apply();
+  }
+
   function apply() {
     const parsed = idea.safeParse(draft);
     if (!parsed.success) {
       const messages: Record<string, string> = {};
       for (const issue of parsed.error.issues) messages[String(issue.path[0])] ??= issue.message;
       setErrors(messages);
-      section.current?.querySelector<HTMLElement>('[name="' + Object.keys(messages)[0] + '"]')?.focus();
+      const field = '[name="' + Object.keys(messages)[0] + '"]';
+      const panel = section.current?.querySelector(".details");
+      const root = panel?.contains(document.activeElement) ? panel : section.current;
+      root?.querySelector<HTMLElement>(field)?.focus();
       return;
     }
     const n = parsed.data;
@@ -147,9 +243,8 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
           commit({ ...board, groups: groups.map(g => g.id === existing.id ? { ...g, name } : g) });
           return;
         }
-        const id = crypto.randomUUID();
-        if (commit({ ...board, groups: [...groups, { id, name }],
-          nodes: nodes.map(n => selected.includes(n.id) ? { ...n, group: id } : n) })) select([]);
+        const next = groupSelection(board, selected, crypto.randomUUID(), name);
+        if (next && commit(next)) select([]);
       } });
   }
 
@@ -157,28 +252,72 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
     commit({ ...board, nodes: nodes.map(n => n.id === node.id ? { ...n, group } : n) });
   }
 
-  const shown = nodes.filter(n => !filter || (n.category || "未分類") === filter);
-  if (draft && !current) shown.push(draft);
-  const displayHeight = (n: Idea) =>
-    sizes[n.id]?.height ?? cardHeight(n);
+  const visible = (n: Idea) => !filter || (n.category || "未分類") === filter;
+  const displayHeight = (n: Idea) => sizes[n.id]?.height ?? cardHeight(n);
+  const frames = groupFrames(groups, nodes.filter(visible), displayHeight);
+  const moving = Object.keys(positions).length > 0;
+  const shown = (moving ? moveMembers(board, frames, positions) : nodes).filter(visible);
+  const preview = moving ? groupFrames(groups, shown, displayHeight) : frames;
+  const creating = !!draft && !current;
+  const inlineId = mode !== "details" ? editing?.id : undefined;
+  const editorWidth = inlineId ? inlineWidth : width;
+  const detailId = inlineId ?? (detailsOpen ? draft?.id : undefined);
+  const initialSizeReady = !!inlineId && sizes[inlineId]?.width === inlineWidth;
+  useEffect(() => {
+    const container = pane.current;
+    if (!detailId || !container) return;
+    function reveal() {
+      const api = flow.current;
+      const node = detailId && api?.getNode(detailId);
+      if (!api || !node || !container) return;
+      const bounds = container.getBoundingClientRect();
+      const controls = container.querySelector(".zoom-bar")?.getBoundingClientRect();
+      const area = { width: bounds.width, height: (controls?.top ?? bounds.bottom) - bounds.top };
+      if (area.width <= 32 || area.height <= 32) return;
+      const view = api.getViewport();
+      const next = revealCard(view, { ...node.position, width: editorWidth, height: node.measured?.height ?? 48 }, area);
+      if (view.x !== next.x || view.y !== next.y || view.zoom !== next.zoom) void api.setViewport(next);
+    }
+    const frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [detailId, initialSizeReady, editorWidth, detailsOpen]);
+  if (creating) shown.push(draft);
+  const chosenGroups = groups.filter(g => selected.includes(g.id));
+  const levels = new Set([...chosen.map(n => n.group), ...chosenGroups.map(g => g.parent ?? null)]);
+  const additionalFields = draft && <>
+    <label>分類<input name="category" autoFocus={focusCategory} readOnly={!canEdit} list={categoryListId}
+      placeholder="未分類" value={draft.category} onChange={e => updateDraft({ ...draft, category: e.target.value })} />
+      {errors.category && <span role="alert">{errors.category}</span>}
+    </label>
+    <label>グループ<select disabled={!canEdit} value={draft.group ?? ""}
+      onChange={e => updateDraft({ ...draft, group: e.target.value || null })}>
+      <option value="">なし</option>{hierarchy.map(({ group, path }) =>
+        <option key={group.id} value={group.id}>{path}</option>)}
+    </select></label>
+    {canEdit &&
+      <label>接続先を選択<select value={target} onChange={e => updateDraft(draft, e.target.value)}>
+        <option value="">追加しない</option>{nodes.filter(n => !linked(draft.id, n.id)).map(n =>
+          <option key={n.id} value={n.id}>{n.title}</option>)}
+      </select></label>}
+  </>;
   const cards: CardNode[] = [];
-  for (const g of groups) {
-    const members = shown.filter(n => n.group === g.id);
-    if (!members.length) continue;
-    const xs = members.map(n => n.x), ys = members.map(n => n.y);
-    const x = Math.min(...xs) - 18, y = Math.min(...ys) - 44;
+  for (const { group: g, depth } of hierarchy) {
+    const frame = preview.get(g.id);
+    if (!frame) continue;
+    const interactive = canEdit && !filter && !editing;
     cards.push({
-      id: g.id, type: "card", position: positions[g.id] ?? { x, y },
-      selectable: false, draggable: canEdit && !filter && !draft, dragHandle: ".heading",
-      width: Math.max(...xs) + width + 18 - x,
-      height: Math.max(...members.map(n => n.y + displayHeight(n))) + 18 - y,
-      zIndex: -1, className: "frame",
+      id: g.id, type: "card", position: { x: frame.x, y: frame.y },
+      selected: selected.includes(g.id), selectable: interactive, draggable: interactive,
+      ariaLabel: "グループ " + g.name, dragHandle: ".heading",
+      width: frame.width, height: frame.height,
+      zIndex: depth - groups.length, style: { pointerEvents: "none" }, className: "frame",
       data: { content: <div className="heading">
-        {g.name}
+        <span className="min-w-0 flex-1 truncate" title={interactive ? g.name + "（Shift＋クリックで複数選択）" : g.name}>{g.name}</span>
         {canEdit && <>
-          <button className="nodrag" disabled={!!draft} onClick={() => group(g)}>改名</button>
-          <button className="nodrag" disabled={!!draft} onClick={() => commit({ ...board,
-            nodes: nodes.map(n => n.group === g.id ? { ...n, group: null } : n) })}>解除</button>
+          <button className="nodrag" disabled={!!editing} onClick={() => group(g)}>改名</button>
+          <button className="nodrag" disabled={!!editing} onClick={() => {
+            if (commit(ungroup(board, g))) select([]);
+          }}>解除</button>
         </>}
       </div> },
     });
@@ -186,38 +325,35 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
 
   for (const n of shown) {
     const active = selected.includes(n.id);
-    const inline = draft?.id === n.id && mode !== "details";
-    const frame = cards.find(c => c.id === n.group);
-    const members = frame && positions[frame.id] ? nodes.filter(x => x.group === frame.id) : [];
-    const position = members.length && frame ? {
-      x: n.x + frame.position.x - Math.min(...members.map(x => x.x)) + 18,
-      y: n.y + frame.position.y - Math.min(...members.map(x => x.y)) + 44,
-    } : positions[n.id] ?? { x: n.x, y: n.y };
+    const inline = inlineId === n.id;
+    const position = { x: n.x, y: n.y };
     cards.push({
-      id: n.id, type: "card", width, measured: sizes[n.id], position, selected: active,
+      id: n.id, type: "card", width: inline ? inlineWidth : width, measured: sizes[n.id], position, selected: active, zIndex: active ? 1 : 0,
+      initialHeight: inline ? 400 : undefined,
       className: "note", ariaLabel: n.title + " 提案者 " + author,
       data: { content: <div title={author} className="note-content">
         {[Position.Left, Position.Right, Position.Top, Position.Bottom].map(side =>
           <Handle key={side} type="source" position={side} id={side} />)}
-        {inline ? <div className="nodrag nowheel" onKeyDown={e => {
-          e.stopPropagation();
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (e.key === "Escape") close();
-          if (e.key === "Enter" && (mode === "title" || e.ctrlKey)) apply();
-        }}>
-          {mode === "title" ? <input name="title" autoFocus placeholder="タイトル" value={draft.title}
-            onChange={e => updateDraft({ ...draft, title: e.target.value })} /> :
-            <textarea name="body" autoFocus rows={2} value={draft.body} onChange={e => updateDraft({ ...draft, body: e.target.value })} />}
-          {errors[mode] && <p role="alert">{errors[mode]}</p>}
-          {canEdit && <button onClick={apply}>適用</button>}<button onClick={close}>取消</button>
+        {inline && draft ? <div className="nodrag nowheel inline-editor" onKeyDown={handleDirectKey}>
+          <input name="title" ref={creating ? focusNewTitle : undefined} autoFocus={!creating && mode === "title"} aria-label="タイトル" placeholder="タイトル"
+            value={draft.title} onChange={e => updateDraft({ ...draft, title: e.target.value })} />
+          {errors.title && <p role="alert">{errors.title}</p>}
+          <textarea name="body" autoFocus={mode === "body"} aria-label="内容" placeholder="内容（任意）" rows={2}
+            value={draft.body} onChange={e => updateDraft({ ...draft, body: e.target.value })} />
+          {errors.body && <p role="alert">{errors.body}</p>}
+          <small>タイトルで Enter → 内容へ。内容で Enter → 確定、Shift＋Enter → 改行</small>
+          {additionalFields}
+          <div className="flex justify-between">
+            {canEdit && <button className="primary" onClick={apply}>{creating ? "追加" : "適用"}</button>}
+            <button onClick={() => discardThen(close)}>取消</button>
+          </div>
         </div> : <>
-          <strong className="block break-all text-sm leading-5" onDoubleClick={() => begin(n, "title")}>{n.title}</strong>
+          <strong className="block break-all text-sm leading-5" onDoubleClick={() => begin(n, "title")}>{n.title || "新しいアイデア"}</strong>
           {n.body.trim() && <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-all text-xs" onDoubleClick={() => begin(n, "body")}>{n.body}</p>}
           {n.category && n.category !== "未分類" && <div className="category-pill">{n.category}</div>}
-          {active && <div className="nodrag note-actions absolute inset-x-0 top-full mt-2 flex items-center rounded-lg bg-white px-1 text-xs shadow-md">
+          {active && !editing && selected.length === 1 && <div className="nodrag note-actions absolute inset-x-0 top-full mt-2 flex items-center rounded-lg bg-white px-1 text-xs shadow-md">
             {canEdit && !n.body.trim() && <button className="shrink-0" onClick={() => begin(n, "body")}>内容を追加</button>}
             <span className="ml-auto truncate">{author}</span>
-            <button title="詳細を開く" onClick={() => begin(n, "details")}>…</button>
           </div>}
         </>}
       </div> },
@@ -225,53 +361,60 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
   }
 
   return <section ref={section} data-readonly={!canEdit} className="flex min-w-0 flex-1 flex-col" onKeyDown={e => {
-    if ((e.target as Element).closest("input,textarea,select,button") || draft) return;
+    if ((e.target as Element).closest("input,textarea,select,button") || editing) return;
     if (canEdit && e.key === "Delete") remove();
     if (chosen.length === 1 && ["F2", "Enter"].includes(e.key)) begin(chosen[0], e.key === "F2" ? "title" : "details");
   }}>
+    <datalist id={categoryListId}>{categories.filter(c => c !== "未分類").map(c => <option key={c}>{c}</option>)}</datalist>
     <div className="tools">
-      {canEdit && <><button className="primary" disabled={!!draft} onClick={() => add()}>＋ アイデア</button>
-      <button disabled={!!draft || chosen.length < 2 || chosen.some(n => n.group)} onClick={() => group()}>グループ化</button></>}
-      <select disabled={!!draft} value={filter} onChange={e => { setFilter(e.target.value); select([]); setLine(""); }}>
+      {canEdit && <><button className="primary" disabled={!!editing} onClick={() => add()}>＋ アイデア</button>
+      <button disabled={!!editing || chosen.length + chosenGroups.length < 2 || levels.size !== 1} onClick={() => group()}>グループ化</button>
+      {chosenGroups.length > 0 && <small>{levels.size > 1 ? "同じ階層から選択してください" :
+        "選択中のグループ " + chosenGroups.length + "件"}</small>}</>}
+      <select disabled={!!editing} value={filter} onChange={e => { setFilter(e.target.value); select([]); setLine(""); }}>
         <option value="">すべての分類</option>
         {categories.map(c => <option key={c}>{c}</option>)}
       </select>
-      {canEdit && chosen.length > 0 && !draft && <button onClick={remove}>削除</button>}
-      {canEdit && line && !draft && <button onClick={() => {
+      {canEdit && chosen.length > 0 && !editing && <button onClick={remove}>削除</button>}
+      {canEdit && line && !editing && <button onClick={() => {
         commit({ ...board, edges: edges.filter(e => e.source + e.target !== line) });
         setLine("");
       }}>接続解除</button>}
       <button onClick={() => show({ title: "操作説明", message: canEdit ?
-        "背景をダブルクリックして追加。タイトルや内容をダブルクリックして編集します。\nShift＋クリックで複数選択。上下左右の点から別のカードの点へドラッグして接続します。\n内容は Ctrl＋Enter で確定、Esc で取り消します。" :
-        "背景をドラッグして移動。カードを右クリックして詳細を開けます。" })}>操作説明</button>
+        "背景をダブルクリックして追加。タイトルで Enter を押すと内容に移ります。\nカード内の内容欄は Enter で確定、Shift＋Enter で改行。\n右上のボタンで開閉できる詳細パネルでは、内容欄の Enter は改行です。\nどちらも Ctrl / Cmd＋Enter で確定、Esc で取消。未適用の入力がある場合は破棄を確認します。\nカードやグループの見出しはクリックで選択、Shift＋クリックで複数選択できます。同じ階層の要素を選び「グループ化」を押します。\n上下左右の点から別のカードの点へドラッグして接続します。" :
+        "背景をドラッグして移動。選択したカードの詳細は右上のボタンで開閉できます。" })}>操作説明</button>
     </div>
-    <div className="relative flex min-h-0 flex-1">
+    <div className="canvas-layout relative flex min-h-0 flex-1">
       <div ref={pane} className="relative min-w-0 flex-1" onDoubleClick={e => {
-        if (canEdit && !draft && (e.target as Element).closest(".react-flow__pane"))
+        if (canEdit && !editing && (e.target as Element).closest(".react-flow__pane"))
           add("", flow.current?.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
       }}>
-        <ReactFlow<CardNode> nodes={cards} nodeTypes={nodeTypes}
+        <ReactFlow<CardNode> nodes={cards} nodeTypes={nodeTypes} elevateNodesOnSelect={false}
           onInit={api => { flow.current = api; setZoom(Math.round(api.getZoom() * 100)); }}
           onMove={(_, viewport) => setZoom(Math.round(viewport.zoom * 100))} fitView={!!nodes.length} fitViewOptions={{ maxZoom: 1 }}
           edges={edges.filter(e => shown.some(n => n.id === e.source) && shown.some(n => n.id === e.target))
             .map(e => ({ ...e, id: e.source + e.target, selected: line === e.source + e.target,
               sourceHandle: e.sourceHandle ?? "right", targetHandle: e.targetHandle ?? "left" }))}
           multiSelectionKeyCode="Shift" selectionKeyCode={null} deleteKeyCode={null} zoomOnDoubleClick={false}
-          nodesDraggable={canEdit && !draft} nodesConnectable={canEdit && !draft} elementsSelectable={!draft}
+          nodesDraggable={canEdit && !editing} nodesConnectable={canEdit && !editing} elementsSelectable={!editing}
           connectionMode={ConnectionMode.Loose}
           onConnect={({ source, target, sourceHandle, targetHandle }) => {
             if (!canEdit || linked(source, target)) return;
             commit({ ...board, edges: [...edges, {
               source, target,
-              sourceHandle: connectionSide.parse(sourceHandle),
-              targetHandle: connectionSide.parse(targetHandle),
+              sourceHandle: connectionSide.safeParse(sourceHandle).data,
+              targetHandle: connectionSide.safeParse(targetHandle).data,
             }] });
           }}
           onEdgeClick={(_, e) => setLine(e.id)}
           onPaneClick={() => discardThen(() => { close(); select([]); setLine(""); })}
-          onNodeClick={(_, node) => {
-            if (!draft || node.id === draft.id) return;
-            discardThen(() => { close(); select([node.id]); });
+          onNodeClick={(event, node) => {
+            if (event.shiftKey || frames.has(node.id) || draft?.id === node.id ||
+                (event.target as Element).closest("button, input, textarea, .react-flow__handle")) return;
+            discardThen(() => {
+              close();
+              select([node.id]);
+            });
           }}
           onNodeContextMenu={(e, node) => {
             e.preventDefault();
@@ -296,24 +439,17 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
               }
               return next ?? previous;
             });
-            if (changes.getByType("select").length && !draft) {
+            if (changes.getByType("select").length && !editing) {
               select(changes.applyTo(cards).filter(n => n.selected).map(n => n.id));
               setLine("");
             }
             const moves = changes.getByType("position");
-            if (!canEdit || !moves.length || draft) return;
+            if (!canEdit || !moves.length || editing) return;
             const next = { ...positions };
             for (const m of moves) if (m.position) next[m.id] = m.position;
             if (moves.some(m => m.dragging)) return setPositions(next);
             setPositions({});
-            const moved = nodes.map(n => {
-              if (n.group && next[n.group] && !filter) {
-                const members = nodes.filter(x => x.group === n.group);
-                return { ...n, x: n.x + next[n.group].x - Math.min(...members.map(x => x.x)) + 18,
-                  y: n.y + next[n.group].y - Math.min(...members.map(x => x.y)) + 44 };
-              }
-              return next[n.id] ? { ...n, ...next[n.id] } : n;
-            });
+            const moved = moveMembers(board, frames, next);
             if (moved.some((n, i) => n.x !== nodes[i].x || n.y !== nodes[i].y)) {
               commit({ ...board, nodes: moved }, !Object.keys(positions).length);
             }
@@ -331,12 +467,12 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
             canEdit ? <button onClick={() => add()}>最初のアイデアを追加</button> : "まだアイデアがありません"}
         </div>}
         {canEdit && <div className="quick">
-          <input placeholder="アイデアを入力して Enter" disabled={!!draft} value={quick}
+          <input placeholder="アイデアを入力して Enter" disabled={!!editing} value={quick}
             onChange={e => setQuick(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && quickTitle.success)
                 add(quickTitle.data);
             }} />
-          <button className="primary" disabled={!!draft || !quickTitle.success}
+          <button className="primary" disabled={!!editing || !quickTitle.success}
             onMouseDown={e => e.preventDefault()} onClick={() => add(quick.trim())}>追加</button>
           {quick.trim() && !quickTitle.success && <span className="w-full" role="alert">{quickTitle.error.issues[0].message}</span>}
         </div>}
@@ -346,41 +482,38 @@ export function Canvas({ board, author, change, setDirty, canEdit = true }: Prop
         {canEdit && <>
           <button onClick={() => begin(menu.node, "details", true)}>分類</button>
           {menu.node.group && <button onClick={() => assign(menu.node, null)}>グループから離脱</button>}
-          {groups.filter(g => g.id !== menu.node.group).map(g =>
-            <button key={g.id} onClick={() => assign(menu.node, g.id)}>「{g.name}」に追加</button>)}
+          {hierarchy.filter(({ group }) => group.id !== menu.node.group).map(({ group, path }) =>
+            <button key={group.id} onClick={() => assign(menu.node, group.id)}>「{path}」に追加</button>)}
           <button className="text-red-700" onClick={remove}>削除</button>
         </>}
       </Popup>}
-      {draft && mode === "details" && <aside className="details">
-        <div className="flex items-center justify-between">
-          <strong>アイデアの詳細</strong>
-          <button aria-label="詳細を閉じる" onClick={() => discardThen(close)}>×</button>
-        </div>
-        <label>タイトル<input name="title" readOnly={!canEdit} value={draft.title}
+      {detailsOpen && <aside className="details" id="idea-details" onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.target instanceof HTMLInputElement && e.target.name === "title") return handleDirectKey(e);
+        if (e.key === "Escape") discardThen(close);
+        if (canEdit && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          if (!e.repeat && (modified || creating)) apply();
+        }
+      }}>
+        <strong>{creating ? "アイデアを追加" : "アイデアの詳細"}</strong>
+        {!draft ? <p className="mt-4 text-slate-500">{selected.length > 1 ?
+          "詳細を表示するにはアイデアを1件だけ選択してください。" : "アイデアを選択してください。"}</p> : <>
+        <label>タイトル<input key={draft.id} name="title" placeholder="タイトルを入力" readOnly={!canEdit} value={draft.title}
           onChange={e => updateDraft({ ...draft, title: e.target.value })} />
           {errors.title && <span role="alert">{errors.title}</span>}
         </label>
-        <label>内容<textarea name="body" readOnly={!canEdit} rows={6} value={draft.body}
+        <label>内容<textarea name="body" placeholder="内容を入力（任意）" readOnly={!canEdit} rows={6} value={draft.body}
           onChange={e => updateDraft({ ...draft, body: e.target.value })} />
+          {canEdit && <small>Enter で改行、Ctrl / Cmd＋Enter で確定</small>}
           {errors.body && <span role="alert">{errors.body}</span>}
         </label>
-        <label>分類<input name="category" autoFocus={focusCategory} readOnly={!canEdit} list="categories"
-          placeholder="未分類" value={draft.category} onChange={e => updateDraft({ ...draft, category: e.target.value })} />
-          {errors.category && <span role="alert">{errors.category}</span>}
-        </label>
-        <datalist id="categories">{categories.filter(c => c !== "未分類").map(c => <option key={c}>{c}</option>)}</datalist>
-        <label>グループ<select disabled={!canEdit} value={draft.group ?? ""}
-          onChange={e => updateDraft({ ...draft, group: e.target.value || null })}>
-          <option value="">なし</option>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-        </select></label>
+        {additionalFields}
         {canEdit && <>
-          <label>接続先を選択<select value={target} onChange={e => updateDraft(draft, e.target.value)}>
-            <option value="">追加しない</option>{nodes.filter(n => !linked(draft.id, n.id)).map(n =>
-              <option key={n.id} value={n.id}>{n.title}</option>)}
-          </select></label>
-          <button className="primary" onClick={apply}>適用</button>
-          <button onClick={close}>キャンセル</button>
-          <button onClick={remove}>削除</button>
+          <button className="primary" disabled={!modified && !creating} onClick={apply}>{creating ? "追加" : "適用"}</button>
+          <button disabled={!modified && !creating} onClick={() => discardThen(close)}>キャンセル</button>
+          {current && <button onClick={remove}>削除</button>}
+        </>}
         </>}
       </aside>}
     </div>
