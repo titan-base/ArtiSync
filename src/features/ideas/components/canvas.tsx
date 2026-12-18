@@ -1,12 +1,15 @@
-import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { ReactFlow, Background, Handle, Position, ConnectionMode,
+import { Fragment, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { ReactFlow, Background, Handle, Position, ConnectionMode, MarkerType,
   type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { connect, linked } from "../connections";
 import { groupFrames, groupHierarchy, groupSelection, moveMembers, pruneGroups, separateGroups, ungroup } from "../groups";
 import { Popup, useDialog } from "./dialog";
 import { setDetailsOpen } from "./use-details";
 import { width, cardHeight, nextPosition, revealCard } from "../placement";
 import { connectionSide, idea, type Idea, type Board } from "@/lib/ideas";
+
+const arrow = { type: MarkerType.ArrowClosed, width: 16, height: 16 };
 
 export type CanvasHandle = { collapseDetails: () => void };
 type Props = {
@@ -215,13 +218,10 @@ export function Canvas({ ref, board, author, change, setDirty, canEdit = true, d
     }
     const n = parsed.data;
     const next = current ? nodes.map(x => x.id === n.id ? n : x) : [...nodes, n];
-    if (!modified || commit({ ...board, nodes: next, edges: target ? [...edges, { source: n.id, target }] : edges })) close();
+    if (!modified || commit({ ...board, nodes: next, edges: target ? connect(edges, { source: n.id, target }) : edges })) close();
   }
 
-  function linked(source: string, target: string) {
-    return source === target || edges.some(e => (e.source === source && e.target === target) ||
-      (e.source === target && e.target === source));
-  }
+
 
   function remove() {
     const keep = edges.filter(e => !selected.includes(e.source) && !selected.includes(e.target));
@@ -296,7 +296,7 @@ export function Canvas({ ref, board, author, change, setDirty, canEdit = true, d
     </select></label>
     {canEdit &&
       <label>接続先を選択<select value={target} onChange={e => updateDraft(draft, e.target.value)}>
-        <option value="">追加しない</option>{nodes.filter(n => !linked(draft.id, n.id)).map(n =>
+        <option value="">追加しない</option>{nodes.filter(n => !linked(edges, draft.id, n.id)).map(n =>
           <option key={n.id} value={n.id}>{n.title}</option>)}
       </select></label>}
   </>;
@@ -333,7 +333,10 @@ export function Canvas({ ref, board, author, change, setDirty, canEdit = true, d
       className: "note", ariaLabel: n.title + " 提案者 " + author,
       data: { content: <div title={author} className="note-content">
         {[Position.Left, Position.Right, Position.Top, Position.Bottom].map(side =>
-          <Handle key={side} type="source" position={side} id={side} />)}
+          <Fragment key={side}>
+            {canEdit && !editing && <span aria-hidden className={`connection-zone ${side}`} />}
+            <Handle type="source" position={side} id={side} isConnectable={canEdit && !editing} />
+          </Fragment>)}
         {inline && draft ? <div className="nodrag nowheel inline-editor" onKeyDown={handleDirectKey}>
           <input name="title" ref={creating ? focusNewTitle : undefined} autoFocus={!creating && mode === "title"} aria-label="タイトル" placeholder="タイトル"
             value={draft.title} onChange={e => updateDraft({ ...draft, title: e.target.value })} />
@@ -381,7 +384,7 @@ export function Canvas({ ref, board, author, change, setDirty, canEdit = true, d
         setLine("");
       }}>接続解除</button>}
       <button onClick={() => show({ title: "操作説明", message: canEdit ?
-        "背景をダブルクリックして追加。タイトルで Enter を押すと内容に移ります。\nカード内の内容欄は Enter で確定、Shift＋Enter で改行。\n右上のボタンで開閉できる詳細パネルでは、内容欄の Enter は改行です。\nどちらも Ctrl / Cmd＋Enter で確定、Esc で取消。未適用の入力がある場合は破棄を確認します。\nカードやグループの見出しはクリックで選択、Shift＋クリックで複数選択できます。同じ階層の要素を選び「グループ化」を押します。\n上下左右の点から別のカードの点へドラッグして接続します。" :
+        "背景をダブルクリックして追加。タイトルで Enter を押すと内容に移ります。\nカード内の内容欄は Enter で確定、Shift＋Enter で改行。\n右上のボタンで開閉できる詳細パネルでは、内容欄の Enter は改行です。\nどちらも Ctrl / Cmd＋Enter で確定、Esc で取消。未適用の入力がある場合は破棄を確認します。\nカードやグループの見出しはクリックで選択、Shift＋クリックで複数選択できます。同じ階層の要素を選び「グループ化」を押します。\nカードの辺にカーソルを合わせると接続点が表示されます。タッチ操作ではカードをタップして接続点を表示します。そこから別のカードの接続点へドラッグすると、矢印でつながります。逆向きにもつなぐと両端に矢印が付きます。" :
         "背景をドラッグして移動。選択したカードの詳細は右上のボタンで開閉できます。" })}>操作説明</button>
     </div>
     <div className="canvas-layout relative flex min-h-0 flex-1">
@@ -394,17 +397,19 @@ export function Canvas({ ref, board, author, change, setDirty, canEdit = true, d
           onMove={(_, viewport) => setZoom(Math.round(viewport.zoom * 100))} fitView={!!nodes.length} fitViewOptions={{ maxZoom: 1 }}
           edges={edges.filter(e => shown.some(n => n.id === e.source) && shown.some(n => n.id === e.target))
             .map(e => ({ ...e, id: e.source + e.target, selected: line === e.source + e.target,
+              markerStart: e.bidirectional ? arrow : undefined, markerEnd: arrow,
               sourceHandle: e.sourceHandle ?? "right", targetHandle: e.targetHandle ?? "left" }))}
           multiSelectionKeyCode="Shift" selectionKeyCode={null} deleteKeyCode={null} zoomOnDoubleClick={false}
           nodesDraggable={canEdit && !editing} nodesConnectable={canEdit && !editing} elementsSelectable={!editing}
           connectionMode={ConnectionMode.Loose}
           onConnect={({ source, target, sourceHandle, targetHandle }) => {
-            if (!canEdit || linked(source, target)) return;
-            commit({ ...board, edges: [...edges, {
+            if (!canEdit) return;
+            const next = connect(edges, {
               source, target,
               sourceHandle: connectionSide.safeParse(sourceHandle).data,
               targetHandle: connectionSide.safeParse(targetHandle).data,
-            }] });
+            });
+            if (next !== edges) commit({ ...board, edges: next });
           }}
           onEdgeClick={(_, e) => setLine(e.id)}
           onPaneClick={() => discardThen(() => { close(); select([]); setLine(""); })}
