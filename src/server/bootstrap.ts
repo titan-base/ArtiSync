@@ -3,27 +3,33 @@ import { APIError } from "better-auth/api";
 
 import { resolveLoginState } from "./application/auth/auth";
 import { createDocumentService } from "./application/documents/documents";
+import { createInviteService } from "./application/invites/invites";
 import { createProjectService } from "./application/projects/projects";
 import { createWorkspaceAccess } from "./application/workspaces/access";
 import { createWorkspaceService } from "./application/workspaces/workspaces";
 import { auth, enabledProviders } from "./infrastructure/auth/auth";
 import { documentRepository } from "./infrastructure/documents/documents";
+import { invites } from "./infrastructure/invites/invites";
+import { inviteTokenCipher } from "./infrastructure/invites/token-cipher";
 import { projectRepository } from "./infrastructure/projects/projects";
 import { workspaces } from "./infrastructure/workspaces/workspaces";
 import { createApp } from "./presentation/app";
 import { createDocumentRoutes } from "./presentation/routes/documents";
+import { createInviteRoutes } from "./presentation/routes/invites";
 import { createWorkspaceRoutes } from "./presentation/routes/workspaces";
 
 const workspaceAccess = createWorkspaceAccess(workspaces);
 
-export const workspaceService = createWorkspaceService({ repository: workspaces, access: workspaceAccess });
+export const workspaceService = createWorkspaceService({ repository: workspaces, access: workspaceAccess, invites });
 export const projectService = createProjectService(projectRepository, workspaceAccess);
 export const documentService = createDocumentService(documentRepository, workspaceAccess, projectRepository);
+export const inviteService = createInviteService({ repository: invites, workspaces, cipher: inviteTokenCipher, access: workspaceAccess });
 
 // API のルーティングと Better Auth の実装を結び付ける。
 export const app = createApp(auth.handler, {
   documents: createDocumentRoutes(documentService, getLoginUser),
-  workspaces: createWorkspaceRoutes({ workspaces: workspaceService, projects: projectService, getUser: getLoginUser }),
+  invites: createInviteRoutes(inviteService, getLoginUser),
+  workspaces: createWorkspaceRoutes({ workspaces: workspaceService, projects: projectService, invites: inviteService, getUser: getLoginUser }),
 });
 export { enabledProviders };
 export { OperationError } from "./application/workspaces/workspaces";

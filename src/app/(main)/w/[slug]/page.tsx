@@ -13,6 +13,7 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
   const user = await requirePageUser(`/w/${slug}`);
   const workspace = await orNotFound(workspaceService.get(user.id, slug));
   const [projects, workspaces] = await Promise.all([projectService.list(user.id, slug), workspaceService.list(user.id)]);
+  const joinRequestCount = workspaces.find((item) => item.id === workspace.id)?.joinRequestCount ?? 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -23,7 +24,7 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
             <p className="text-sm text-slate-600">{workspace.kind === "personal" ? "自分だけの場所" : `チーム・${workspace.role}`}</p>
           </div>
           {workspace.kind === "team" && <Link href={`/w/${slug}/settings`} className={secondaryButton}>
-            メンバーと設定
+            メンバーと設定{joinRequestCount > 0 && <strong className="ml-2 text-amber-800">申請 {joinRequestCount}件</strong>}
           </Link>}
         </header>
         <nav aria-label="ワークスペースの切り替え" className="flex flex-wrap gap-2 text-sm">

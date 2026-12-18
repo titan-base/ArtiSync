@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { inviteDurations, type InviteService } from "../../application/invites/invites";
 import type { ProjectService } from "../../application/projects/projects";
 import { workspaceRoles, type WorkspaceService } from "../../application/workspaces/workspaces";
 import { guardMutations, handleOperationError, nameField, requestActor, requireUser, type GetRequestUser, type UserEnv } from "../request-guards";
@@ -12,10 +13,15 @@ const roleInput = z.object({ role: z.enum(workspaceRoles) });
 const slugParam = z.object({ slug: z.string().min(1) });
 const memberParam = slugParam.extend({ memberId: z.string().min(1) });
 const idParam = slugParam.extend({ id: z.uuid() });
+const inviteInput = z.object({
+  email: z.email().max(254).optional(),
+  duration: z.enum(inviteDurations as [typeof inviteDurations[number], ...typeof inviteDurations]).default("7d"),
+});
 
-export function createWorkspaceRoutes({ workspaces, projects, getUser }: {
+export function createWorkspaceRoutes({ workspaces, projects, invites, getUser }: {
   workspaces: WorkspaceService;
   projects: ProjectService;
+  invites: InviteService;
   getUser: GetRequestUser;
 }) {
   const routes = new Hono<UserEnv>();
@@ -57,6 +63,34 @@ export function createWorkspaceRoutes({ workspaces, projects, getUser }: {
       const { slug, memberId } = c.req.valid("param");
       await workspaces.transferOwnership(requestActor(c), slug, memberId);
       return c.json({ transferred: true });
+    })
+
+    .get("/:slug/invite-links", zValidator("param", slugParam), async (c) =>
+      c.json(await invites.list(c.get("user").id, c.req.valid("param").slug)))
+    .post("/:slug/invite-links", zValidator("param", slugParam), zValidator("json", inviteInput), async (c) =>
+      c.json(await invites.create(c.get("user").id, c.req.valid("param").slug, c.req.valid("json")), 201))
+    .get("/:slug/invite-links/:id/token", zValidator("param", idParam), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      return c.json({ token: await invites.revealToken(c.get("user").id, slug, id) });
+    })
+    .delete("/:slug/invite-links/:id", zValidator("param", idParam), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      await invites.revoke(c.get("user").id, slug, id);
+      return c.json({ revoked: true });
+    })
+
+    .get("/:slug/join-requests", zValidator("param", slugParam), async (c) =>
+      c.json(await invites.listRequests(c.get("user").id, c.req.valid("param").slug)))
+    .post("/:slug/join-requests/:id/approve", zValidator("param", idParam),
+      zValidator("json", z.object({ role: z.enum(workspaceRoles).default("member") })), async (c) => {
+        const { slug, id } = c.req.valid("param");
+        await invites.approveRequest(c.get("user").id, slug, id, c.req.valid("json").role);
+        return c.json({ approved: true });
+      })
+    .delete("/:slug/join-requests/:id", zValidator("param", idParam), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      await invites.rejectRequest(c.get("user").id, slug, id);
+      return c.json({ rejected: true });
     })
 
     .get("/:slug/projects", zValidator("param", slugParam), async (c) =>

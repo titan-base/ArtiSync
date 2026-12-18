@@ -1,3 +1,4 @@
+import type { InviteRepository } from "../../domain/invites/invites";
 import { OperationError } from "../../domain/workspaces/errors";
 import { canAssignRole, canManageMember, canManageTeam, isLastOwner, isOwner, type Actor, type WorkspaceRepository, type WorkspaceRole } from "../../domain/workspaces/workspaces";
 import type { WorkspaceAccess } from "./access";
@@ -5,9 +6,10 @@ import type { WorkspaceAccess } from "./access";
 export { OperationError, type OperationErrorKind } from "../../domain/workspaces/errors";
 export { workspaceRoles, type Actor } from "../../domain/workspaces/workspaces";
 
-export function createWorkspaceService({ repository, access }: {
+export function createWorkspaceService({ repository, access, invites }: {
   repository: WorkspaceRepository;
   access: WorkspaceAccess;
+  invites: Pick<InviteRepository, "countRequests">;
 }) {
   async function findMember(workspaceId: string, memberId: string) {
     const members = await repository.listMembers(workspaceId);
@@ -24,7 +26,9 @@ export function createWorkspaceService({ repository, access }: {
         await repository.ensurePersonalWorkspace(userId);
         memberships = await repository.listMemberships(userId);
       }
-      return memberships.map(({ workspace, role }) => ({ ...workspace, role }))
+      const managed = memberships.filter(({ workspace, role }) => workspace.kind === "team" && canManageTeam(role));
+      const counts = await invites.countRequests(managed.map(({ workspace }) => workspace.id));
+      return memberships.map(({ workspace, role }) => ({ ...workspace, role, joinRequestCount: counts.get(workspace.id) ?? 0 }))
         .sort((a, b) => Number(b.kind === "personal") - Number(a.kind === "personal"));
     },
 

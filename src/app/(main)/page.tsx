@@ -36,6 +36,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
                   <p className="break-all font-medium">{workspace.name}</p>
                   <p className="text-xs text-slate-600">
                     {workspace.kind === "personal" ? "自分だけの場所" : `チーム・${workspace.role}`}
+                    {workspace.joinRequestCount > 0 && <strong className="ml-2 text-amber-800">参加の申請 {workspace.joinRequestCount}件</strong>}
                   </p>
                 </div>
                 <Link href={`/w/${workspace.slug}`} className={secondaryButton}>開く</Link>

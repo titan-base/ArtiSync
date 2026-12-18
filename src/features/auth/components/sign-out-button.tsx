@@ -6,7 +6,11 @@ import { authClient } from "@/lib/auth-client";
 import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftPath, notifyDocumentSignOut } from "@/lib/document-draft-storage";
 
 // 表示中はセッションを更新し、ログアウト操作を受け付ける。
-export function SignOutButton({ ownerId }: { ownerId: string }) {
+export function SignOutButton({ ownerId, label = "ログアウト", redirectTo = "/login" }: {
+  ownerId: string;
+  label?: string;
+  redirectTo?: string;
+}) {
   authClient.useSession();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -52,7 +56,7 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
     } else {
       try { notifyDocumentSignOut(ownerId); } catch { /* Other tabs still check their session. */ }
     }
-    window.location.replace("/login");
+    window.location.replace(redirectTo);
   }
 
   return (
@@ -63,7 +67,7 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
         disabled={isSigningOut}
         onClick={requestSignOut}
       >
-        {isSigningOut ? "ログアウト中…" : "ログアウト"}
+        {isSigningOut ? "ログアウト中…" : label}
       </button>
       {returnPath && !signedOut && (
         <section aria-label="ログアウト前の下書き確認" className="mt-3 grid gap-2 rounded-md border p-3 text-sm">
@@ -75,7 +79,7 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
         </section>
       )}
       {errorMessage && <p role="alert">{errorMessage}</p>}
-      {signedOut && <a href="/login" className="underline">ログイン画面へ</a>}
+      {signedOut && <a href={redirectTo} className="underline">ログイン画面へ</a>}
     </div>
   );
 }
