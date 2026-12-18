@@ -23,6 +23,9 @@ async function AuthenticatedHome() {
     <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
       <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
         <SignOutButton ownerId={ownerId} />
+        <Link href="/projects" className="rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white">
+          個人プロジェクト・アイデア
+        </Link>
         <Link href="/documents" className="rounded-lg border border-zinc-400 px-4 py-2 font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800">
           ドキュメント保管庫
         </Link>

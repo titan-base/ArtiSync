@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
+import { jsonb, bigint, boolean, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
 export const users = pgTable("users", {
@@ -135,3 +135,12 @@ export const documentSaveRequests = pgTable("document_save_requests", {
   uniqueIndex("document_save_requests_key_idx").on(table.documentId, table.ownerId, table.requestId),
   index("document_save_requests_expires_at_idx").on(table.expiresAt),
 ]);
+
+export const ideaProjects = pgTable("idea_projects", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  files: jsonb("files").$type<import("../server/domain/ideas/projects").Item[]>().notNull().default([]),
+  revision: integer("revision").notNull().default(0),
+  operation: uuid("operation"),
+}, t => [index("idea_projects_owner_idx").on(t.owner)]);
