@@ -34,6 +34,7 @@ export const tree = z.array(z.discriminatedUnion("kind", [
       target: z.uuid(),
       sourceHandle: connectionSide.optional(),
       targetHandle: connectionSide.optional(),
+      bidirectional: z.boolean().optional(),
     })).max(10000),
   }),
 ])).max(1000).refine(items => {

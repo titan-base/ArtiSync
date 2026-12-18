@@ -13,7 +13,7 @@ export type Board = FileInfo & {
   kind: "board";
   nodes: Idea[];
   groups: { id: string; name: string; parent?: string | null }[];
-  edges: { source: string; target: string; sourceHandle?: Side; targetHandle?: Side }[];
+  edges: { source: string; target: string; sourceHandle?: Side; targetHandle?: Side; bidirectional?: boolean }[];
 };
 export type Item = (FileInfo & { kind: "folder" }) | Board;
 
