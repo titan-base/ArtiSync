@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import type { ProjectService } from "../../application/projects/projects";
 import { workspaceRoles, type WorkspaceService } from "../../application/workspaces/workspaces";
 import { guardMutations, handleOperationError, nameField, requestActor, requireUser, type GetRequestUser, type UserEnv } from "../request-guards";
 
@@ -10,9 +11,11 @@ const confirmationInput = z.object({ confirmation: z.string().max(200) });
 const roleInput = z.object({ role: z.enum(workspaceRoles) });
 const slugParam = z.object({ slug: z.string().min(1) });
 const memberParam = slugParam.extend({ memberId: z.string().min(1) });
+const idParam = slugParam.extend({ id: z.uuid() });
 
-export function createWorkspaceRoutes({ workspaces, getUser }: {
+export function createWorkspaceRoutes({ workspaces, projects, getUser }: {
   workspaces: WorkspaceService;
+  projects: ProjectService;
   getUser: GetRequestUser;
 }) {
   const routes = new Hono<UserEnv>();
@@ -54,5 +57,19 @@ export function createWorkspaceRoutes({ workspaces, getUser }: {
       const { slug, memberId } = c.req.valid("param");
       await workspaces.transferOwnership(requestActor(c), slug, memberId);
       return c.json({ transferred: true });
+    })
+
+    .get("/:slug/projects", zValidator("param", slugParam), async (c) =>
+      c.json(await projects.list(c.get("user").id, c.req.valid("param").slug)))
+    .post("/:slug/projects", zValidator("param", slugParam), zValidator("json", nameInput), async (c) =>
+      c.json(await projects.create(c.get("user").id, c.req.valid("param").slug, c.req.valid("json").name), 201))
+    .patch("/:slug/projects/:id", zValidator("param", idParam), zValidator("json", nameInput), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      return c.json(await projects.rename(c.get("user").id, slug, id, c.req.valid("json").name));
+    })
+    .delete("/:slug/projects/:id", zValidator("param", idParam), zValidator("json", confirmationInput), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      await projects.remove(c.get("user").id, slug, id, c.req.valid("json").confirmation);
+      return c.json({ deleted: true });
     });
 }

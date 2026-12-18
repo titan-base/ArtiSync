@@ -1,16 +1,18 @@
 import Link from "next/link";
+import { ProjectList } from "@/features/projects/components/project-list";
+import { isManager } from "@/features/workspaces/roles";
 import { secondaryButton } from "@/components/ui/styles";
-import { workspaceService } from "@/server/bootstrap";
+import { projectService, workspaceService } from "@/server/bootstrap";
 import { orNotFound, requirePageUser } from "../../_lib/page-access";
 
 export const instant = false;
 
-// ワークスペースのトップ。
+// ワークスペースのトップ。プロジェクトの一覧を出す。
 export default async function WorkspacePage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const user = await requirePageUser(`/w/${slug}`);
   const workspace = await orNotFound(workspaceService.get(user.id, slug));
-  const workspaces = await workspaceService.list(user.id);
+  const [projects, workspaces] = await Promise.all([projectService.list(user.id, slug), workspaceService.list(user.id)]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -31,6 +33,7 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
               className={`${secondaryButton} break-all aria-[current=page]:border-violet-400 aria-[current=page]:bg-violet-50`}>{item.name}</Link>
           ))}
         </nav>
+        <ProjectList slug={slug} projects={projects} canEdit={workspace.role !== "observer"} canDelete={isManager(workspace.role)} />
       </main>
     </div>
   );
