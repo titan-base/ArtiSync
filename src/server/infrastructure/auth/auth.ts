@@ -3,7 +3,10 @@ import "server-only";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { passkey } from "@better-auth/passkey";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { db } from "@/db";
+import { ensurePersonalWorkspace } from "../workspaces/personal-workspace";
+import { organizationPlugin } from "./organization";
 
 function oauthCredentials(clientId?: string, clientSecret?: string) {
   return clientId && clientSecret ? { clientId, clientSecret, disableImplicitSignUp: true } : undefined;
@@ -15,7 +18,8 @@ const github = oauthCredentials(process.env.GITHUB_CLIENT_ID, process.env.GITHUB
 export const enabledProviders = { google: Boolean(google), github: Boolean(github) };
 // Drizzle にセッション、OAuth アカウント、パスキーを保存する。
 export const auth = betterAuth({
-  database: drizzleAdapter(db, { provider: "pg" }),
+  // チームの削除などで、途中まで消えた状態を残さない。
+  database: drizzleAdapter(db, { provider: "pg", transaction: true }),
   // 描画時の GET は読み取りにし、更新は Cookie を受け取れるクライアントに任せる。
   session: { deferSessionRefresh: true },
   emailAndPassword: { enabled: false },
@@ -23,9 +27,22 @@ export const auth = betterAuth({
     ...(google ? { google } : {}),
     ...(github ? { github } : {}),
   },
-  // ユーザー名を入力せずに見つけられるパスキーを登録する。
-  plugins: [passkey({
-    rpName: "ArtiSync",
-    authenticatorSelection: { residentKey: "required" },
-  })],
+  databaseHooks: {
+    user: { create: { after: async ({ id }) => ensurePersonalWorkspace(id) } },
+  },
+  hooks: {
+    // プラグインの API はパスキーの確認もアプリのルールも通らないため、外からは使わせない。
+    // アプリは application 層で権限を確かめてから、サーバー内で auth.api を呼ぶ（このとき request はない）。
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.request && ctx.path.startsWith("/organization/")) throw new APIError("NOT_FOUND");
+    }),
+  },
+  plugins: [
+    // ユーザー名を入力せずに見つけられるパスキーを登録する。
+    passkey({
+      rpName: "ArtiSync",
+      authenticatorSelection: { residentKey: "required" },
+    }),
+    organizationPlugin,
+  ],
 });

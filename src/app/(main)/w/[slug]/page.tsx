@@ -1,0 +1,37 @@
+import Link from "next/link";
+import { secondaryButton } from "@/components/ui/styles";
+import { workspaceService } from "@/server/bootstrap";
+import { orNotFound, requirePageUser } from "../../_lib/page-access";
+
+export const instant = false;
+
+// ワークスペースのトップ。
+export default async function WorkspacePage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const user = await requirePageUser(`/w/${slug}`);
+  const workspace = await orNotFound(workspaceService.get(user.id, slug));
+  const workspaces = await workspaceService.list(user.id);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <main className="mx-auto grid max-w-5xl gap-6 px-5 py-8">
+        <header className="flex flex-wrap items-center gap-3">
+          <div className="min-w-40 grow">
+            <h1 className="break-all text-xl font-semibold">{workspace.name}</h1>
+            <p className="text-sm text-slate-600">{workspace.kind === "personal" ? "自分だけの場所" : `チーム・${workspace.role}`}</p>
+          </div>
+          {workspace.kind === "team" && <Link href={`/w/${slug}/settings`} className={secondaryButton}>
+            メンバーと設定
+          </Link>}
+        </header>
+        <nav aria-label="ワークスペースの切り替え" className="flex flex-wrap gap-2 text-sm">
+          <Link href="/" className={secondaryButton}>ホーム</Link>
+          {workspaces.map((item) => (
+            <Link key={item.id} href={`/w/${item.slug}`} aria-current={item.id === workspace.id ? "page" : undefined}
+              className={`${secondaryButton} break-all aria-[current=page]:border-violet-400 aria-[current=page]:bg-violet-50`}>{item.name}</Link>
+          ))}
+        </nav>
+      </main>
+    </div>
+  );
+}

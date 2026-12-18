@@ -1,90 +1,61 @@
-import Image from "next/image";
 import Link from "next/link";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { Suspense } from "react";
-import { getDocumentOwner } from "@/server/bootstrap";
 import { SignOutButton } from "@/features/auth/components/sign-out-button";
+import { CreateTeamForm } from "@/features/workspaces/components/create-team-form";
+import { panel, secondaryButton } from "@/components/ui/styles";
+import { workspaceService } from "@/server/bootstrap";
+import { requirePageUser } from "./_lib/page-access";
+import { TeamSettings } from "./_components/team-settings";
 
-export default function Home() {
+export const instant = false;
+
+// オーバービューができるまでの暫定画面。各ワークスペースへの移動と、チーム機能の操作をここで行う。
+export default async function Home({ searchParams }: { searchParams: Promise<{ team?: string | string[] }> }) {
+  const user = await requirePageUser("/");
+  const { team } = await searchParams;
+  const workspaces = await workspaceService.list(user.id);
+  const selected = workspaces.find(({ kind, slug }) => kind === "team" && slug === team);
+
   return (
-    <Suspense fallback={null}>
-      <AuthenticatedHome />
-    </Suspense>
-  );
-}
-
-// パスキーを登録したユーザーだけにホームを表示する。
-async function AuthenticatedHome() {
-  const ownerId = await getDocumentOwner(await headers());
-  if (!ownerId) redirect("/login");
-
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <SignOutButton ownerId={ownerId} />
-        <Link href="/documents" className="rounded-lg border border-zinc-400 px-4 py-2 font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800">
-          ドキュメント保管庫
-        </Link>
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <h1 className="text-lg font-semibold">ArtiSync</h1>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="break-all">{user.name}（{user.email}）</span>
+            <SignOutButton ownerId={user.id} />
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+      </header>
+      <main className="mx-auto grid max-w-5xl gap-6 px-5 py-8">
+        <section aria-labelledby="workspaces" className={panel}>
+          <h2 id="workspaces" className="mb-3 font-semibold">ワークスペース</h2>
+          <ul className="divide-y divide-slate-200">
+            {workspaces.map((workspace) => (
+              <li key={workspace.id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-40 grow">
+                  <p className="break-all font-medium">{workspace.name}</p>
+                  <p className="text-xs text-slate-600">
+                    {workspace.kind === "personal" ? "自分だけの場所" : `チーム・${workspace.role}`}
+                  </p>
+                </div>
+                <Link href={`/w/${workspace.slug}`} className={secondaryButton}>開く</Link>
+                {workspace.kind === "team" && <Link href={workspace === selected ? "/" : `/?team=${workspace.slug}`} scroll={false}
+                  aria-current={workspace === selected ? "true" : undefined}
+                  className={`${secondaryButton} aria-[current=true]:border-violet-400 aria-[current=true]:bg-violet-50`}>
+                  {workspace === selected ? "管理を閉じる" : "管理"}
+                </Link>}
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section aria-labelledby="create-team" className={panel}>
+          <h2 id="create-team" className="mb-3 font-semibold">チームを作る</h2>
+          <CreateTeamForm />
+        </section>
+        {selected && <section aria-labelledby="manage-team">
+          <h2 id="manage-team" className="mb-3 break-all text-lg font-semibold">「{selected.name}」の管理</h2>
+          <TeamSettings userId={user.id} slug={selected.slug} />
+        </section>}
       </main>
     </div>
   );
