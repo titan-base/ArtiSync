@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ProjectList } from "@/features/projects/components/project-list";
+import { WorkspaceIcon } from "@/features/workspaces/components/workspace-icon";
 import { isManager } from "@/features/workspaces/roles";
 import { secondaryButton } from "@/components/ui/styles";
 import { projectService, workspaceService } from "@/server/bootstrap";
@@ -19,6 +20,7 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <main className="mx-auto grid max-w-5xl gap-6 px-5 py-8">
         <header className="flex flex-wrap items-center gap-3">
+          <WorkspaceIcon slug={slug} name={workspace.name} iconId={workspace.iconId} className="size-12" />
           <div className="min-w-40 grow">
             <h1 className="break-all text-xl font-semibold">{workspace.name}</h1>
             <p className="text-sm text-slate-600">{workspace.kind === "personal" ? "自分だけの場所" : `チーム・${workspace.role}`}</p>

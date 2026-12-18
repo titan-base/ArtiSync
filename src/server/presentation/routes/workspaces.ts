@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
+import { maxImageBytes, type ImageService } from "../../application/images/images";
 import { inviteDurations, type InviteService } from "../../application/invites/invites";
 import type { ProjectService } from "../../application/projects/projects";
 import { workspaceRoles, type WorkspaceService } from "../../application/workspaces/workspaces";
-import { guardMutations, handleOperationError, nameField, requestActor, requireUser, type GetRequestUser, type UserEnv } from "../request-guards";
+import { guardMutations, handleOperationError, nameField, requestActor, requestLimit, requireUser, type GetRequestUser, type UserEnv } from "../request-guards";
 
 const nameInput = z.object({ name: nameField });
 // 削除の確認で入力した名前。空白も含めて比べるので整形しない。
@@ -17,18 +18,26 @@ const inviteInput = z.object({
   email: z.email().max(254).optional(),
   duration: z.enum(inviteDurations as [typeof inviteDurations[number], ...typeof inviteDurations]).default("7d"),
 });
+const iconLimit = requestLimit(maxImageBytes, "画像は2 MBまでです。");
 
-export function createWorkspaceRoutes({ workspaces, projects, invites, getUser }: {
+export function createWorkspaceRoutes({ workspaces, projects, invites, images, getUser }: {
   workspaces: WorkspaceService;
   projects: ProjectService;
   invites: InviteService;
+  images: ImageService;
   getUser: GetRequestUser;
 }) {
   const routes = new Hono<UserEnv>();
   routes.onError(handleOperationError);
   routes.use("*", requireUser(getUser));
 
-  routes.use("*", guardMutations());
+  const guardJson = guardMutations();
+  const guardIcon = guardMutations({
+    limitFor: () => iconLimit,
+    acceptsMediaType: (type) => type?.startsWith("image/") ?? false,
+    mediaTypeError: "画像ファイルを送ってください。",
+  });
+  routes.use("*", (c, next) => c.req.method === "PUT" && c.req.path.endsWith("/icon") ? guardIcon(c, next) : guardJson(c, next));
 
   return routes
     .get("/", async (c) => c.json(await workspaces.list(c.get("user").id)))
@@ -41,6 +50,20 @@ export function createWorkspaceRoutes({ workspaces, projects, invites, getUser }
     .delete("/:slug", zValidator("param", slugParam), zValidator("json", confirmationInput), async (c) => {
       await workspaces.deleteTeam(requestActor(c), c.req.valid("param").slug, c.req.valid("json").confirmation);
       return c.json({ deleted: true });
+    })
+
+    .put("/:slug/icon", zValidator("param", slugParam), async (c) => {
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      return c.json({ iconId: await images.setTeamIcon(c.get("user").id, c.req.valid("param").slug, bytes) });
+    })
+    .delete("/:slug/icon", zValidator("param", slugParam), async (c) => {
+      await images.removeTeamIcon(c.get("user").id, c.req.valid("param").slug);
+      return c.json({ deleted: true });
+    })
+    .get("/:slug/images/:id", zValidator("param", idParam), async (c) => {
+      const { slug, id } = c.req.valid("param");
+      const { contentType, bytes } = await images.read(c.get("user").id, slug, id);
+      return c.body(bytes, 200, { "Content-Type": contentType, "X-Content-Type-Options": "nosniff" });
     })
 
     .get("/:slug/members", zValidator("param", slugParam), async (c) =>

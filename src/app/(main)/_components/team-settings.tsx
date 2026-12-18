@@ -2,6 +2,7 @@ import { InviteLinks } from "@/features/invites/components/invite-links";
 import { JoinRequests } from "@/features/invites/components/join-requests";
 import { DeleteTeam } from "@/features/workspaces/components/delete-team";
 import { MemberList } from "@/features/workspaces/components/member-list";
+import { TeamInfo } from "@/features/workspaces/components/team-info";
 import { assignableRoles, isManager, roleLabels } from "@/features/workspaces/roles";
 import { inviteService, workspaceService } from "@/server/bootstrap";
 
@@ -17,6 +18,7 @@ export async function TeamSettings({ userId, slug }: { userId: string; slug: str
 
   return (
     <div key={slug} className="grid gap-4">
+      {manager && <TeamInfo key={team.name} slug={slug} name={team.name} iconId={team.iconId} />}
       {manager && <JoinRequests slug={slug} roles={assignableRoles(team.role).map((role) => ({ value: role, label: roleLabels[role] }))}
         requests={requests.map(({ id, name, email }) => ({ id, name, email }))} />}
       <MemberList slug={slug} role={team.role} memberId={team.memberId}

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { SignOutButton } from "@/features/auth/components/sign-out-button";
 import { CreateTeamForm } from "@/features/workspaces/components/create-team-form";
+import { WorkspaceIcon } from "@/features/workspaces/components/workspace-icon";
 import { panel, secondaryButton } from "@/components/ui/styles";
 import { workspaceService } from "@/server/bootstrap";
 import { requirePageUser } from "./_lib/page-access";
@@ -32,6 +33,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
           <ul className="divide-y divide-slate-200">
             {workspaces.map((workspace) => (
               <li key={workspace.id} className="flex flex-wrap items-center gap-3 py-3">
+                <WorkspaceIcon slug={workspace.slug} name={workspace.name} iconId={workspace.iconId} />
                 <div className="min-w-40 grow">
                   <p className="break-all font-medium">{workspace.name}</p>
                   <p className="text-xs text-slate-600">

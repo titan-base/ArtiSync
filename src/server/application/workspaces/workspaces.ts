@@ -1,3 +1,4 @@
+import type { ImageRepository, ImageStorage } from "../../domain/images/images";
 import type { InviteRepository } from "../../domain/invites/invites";
 import { OperationError } from "../../domain/workspaces/errors";
 import { canAssignRole, canManageMember, canManageTeam, isLastOwner, isOwner, type Actor, type WorkspaceRepository, type WorkspaceRole } from "../../domain/workspaces/workspaces";
@@ -6,10 +7,12 @@ import type { WorkspaceAccess } from "./access";
 export { OperationError, type OperationErrorKind } from "../../domain/workspaces/errors";
 export { workspaceRoles, type Actor } from "../../domain/workspaces/workspaces";
 
-export function createWorkspaceService({ repository, access, invites }: {
+export function createWorkspaceService({ repository, access, invites, images, storage }: {
   repository: WorkspaceRepository;
   access: WorkspaceAccess;
   invites: Pick<InviteRepository, "countRequests">;
+  images: Pick<ImageRepository, "listIds">;
+  storage: Pick<ImageStorage, "remove">;
 }) {
   async function findMember(workspaceId: string, memberId: string) {
     const members = await repository.listMembers(workspaceId);
@@ -54,7 +57,12 @@ export function createWorkspaceService({ repository, access, invites }: {
     async deleteTeam(actor: Actor, slug: string, confirmation: string) {
       const { workspace } = await access.manageTeam(actor.userId, slug, isOwner);
       if (confirmation !== workspace.name) throw new OperationError("invalid", "チーム名が一致しません。");
+      const imageIds = await images.listIds(workspace.id);
       await repository.deleteTeam(actor, workspace.id);
+      // 行はもう消えているので、ファイルを消せなくても削除は成功として扱う。
+      for (const id of imageIds) {
+        await storage.remove(id).catch((error: unknown) => console.error("Failed to remove a team image", error));
+      }
     },
 
     async changeRole(actor: Actor, slug: string, memberId: string, next: WorkspaceRole) {
