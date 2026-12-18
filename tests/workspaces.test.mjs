@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Hono } from "hono";
+import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
+
+const hooks = registerTypeScriptHooks();
+const { createWorkspaceAccess } = await import("../src/server/application/workspaces/access.ts");
+const { createWorkspaceService } = await import("../src/server/application/workspaces/workspaces.ts");
+const { createProjectService } = await import("../src/server/application/projects/projects.ts");
+const { createInviteService } = await import("../src/server/application/invites/invites.ts");
+const { createDocumentService } = await import("../src/server/application/documents/documents.ts");
+const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
+const { detectImageType } = await import("../src/server/domain/images/images.ts");
+const { safeNextPath, withNextPath } = await import("../src/lib/next-path.ts");
+hooks.deregister();
+
+const roles = ["owner", "admin", "member", "observer"];
+const now = new Date("2026-01-01T00:00:00Z");
+const day = 24 * 60 * 60 * 1000;
+
+// ユーザー ID とメンバー ID には同じ値を使う。
+function setup(initial, kind = "team") {
+  const workspace = { id: "workspace", slug: "slug", name: "Team", kind, iconId: null };
+  const members = new Map(Object.entries(initial));
+  const deleted = [];
+  const repository = {
+    findMembership: async (userId, slug) => slug === workspace.slug && members.has(userId)
+      ? { workspace, memberId: userId, userId, role: members.get(userId) } : undefined,
+    listMembers: async () => [...members].map(([id, role]) => ({ id, userId: id, name: id, email: `${id}@example.com`, role })),
+    exclusively: async (_id, work) => work(),
+    changeRole: async (_actor, _workspace, id, role) => { members.set(id, role); },
+    removeMember: async (_actor, _workspace, id) => { members.delete(id); },
+    leave: async (actor) => { members.delete(actor.userId); },
+    addMember: async (_workspace, id, role) => { if (!members.has(id)) members.set(id, role); },
+    transferOwnership: async (_workspace, from, to) => {
+      if (members.get(from) !== "owner" || !members.has(to)) return false;
+      members.set(from, "admin");
+      members.set(to, "owner");
+      return true;
+    },
+    renameTeam: async () => {},
+    deleteTeam: async (_actor, id) => { deleted.push(id); },
+  };
+  const access = createWorkspaceAccess(repository);
+  const service = createWorkspaceService({
+    repository, access, invites: { countRequests: async () => new Map() },
+    images: { listIds: async () => [] }, storage: { remove: async () => {} },
+  });
+  return { workspace, members, deleted, repository, access, service };
+}
+
+const actor = (userId) => ({ userId, headers: new Headers() });
+const rejects = (promise, kind) => assert.rejects(promise, (error) => error.kind === kind);
+
+test("non-members cannot tell that a workspace exists", async () => {
+  const { access } = setup({ owner: "owner" });
+  await rejects(access.view("stranger", "slug"), "not-found");
+  await rejects(access.edit("stranger", "slug"), "not-found");
+  await rejects(access.manageTeam("stranger", "slug"), "not-found");
+  await rejects(access.view("owner", "missing"), "not-found");
+});
+
+test("only owners and admins manage a team and observers cannot edit", async () => {
+  const { access } = setup(Object.fromEntries(roles.map((role) => [role, role])));
+  for (const role of roles) {
+    await access.view(role, "slug");
+    if (role === "observer") await rejects(access.edit(role, "slug"), "forbidden");
+    else await access.edit(role, "slug");
+    if (role === "owner" || role === "admin") await access.manageTeam(role, "slug");
+    else await rejects(access.manageTeam(role, "slug"), "forbidden");
+  }
+});
+
+test("a personal workspace rejects team operations", async () => {
+  const { service, access } = setup({ owner: "owner" }, "personal");
+  await rejects(access.manageTeam("owner", "slug"), "conflict");
+  await rejects(service.leave(actor("owner"), "slug"), "conflict");
+  await rejects(service.deleteTeam(actor("owner"), "slug", "Team"), "conflict");
+});
+
+test("admins manage other admins but never owners", async () => {
+  const { service, members } = setup({ owner: "owner", admin: "admin", other: "admin", member: "member" });
+  await service.changeRole(actor("admin"), "slug", "other", "member");
+  assert.equal(members.get("other"), "member");
+  await rejects(service.changeRole(actor("admin"), "slug", "member", "owner"), "forbidden");
+  await rejects(service.changeRole(actor("admin"), "slug", "owner", "member"), "forbidden");
+  await rejects(service.removeMember(actor("admin"), "slug", "owner"), "forbidden");
+  await rejects(service.changeRole(actor("member"), "slug", "member", "admin"), "forbidden");
+  await service.removeMember(actor("admin"), "slug", "other");
+  assert.equal(members.has("other"), false);
+});
+
+test("the last owner cannot be demoted, removed or leave", async () => {
+  const { service, members } = setup({ owner: "owner", member: "member" });
+  await rejects(service.changeRole(actor("owner"), "slug", "owner", "admin"), "conflict");
+  await rejects(service.removeMember(actor("owner"), "slug", "owner"), "conflict");
+  await rejects(service.leave(actor("owner"), "slug"), "conflict");
+  await service.changeRole(actor("owner"), "slug", "member", "owner");
+  await service.leave(actor("owner"), "slug");
+  assert.deepEqual([...members], [["member", "owner"]]);
+});
+
+test("transferring ownership makes the previous owner an admin", async () => {
+  const { service, members } = setup({ owner: "owner", admin: "admin", member: "member" });
+  await rejects(service.transferOwnership(actor("admin"), "slug", "member"), "forbidden");
+  await rejects(service.transferOwnership(actor("owner"), "slug", "owner"), "invalid");
+  await rejects(service.transferOwnership(actor("owner"), "slug", "missing"), "conflict");
+  await service.transferOwnership(actor("owner"), "slug", "member");
+  assert.equal(members.get("owner"), "admin");
+  assert.equal(members.get("member"), "owner");
+});
+
+test("deleting a team needs an owner and the exact team name", async () => {
+  const { service, deleted } = setup({ owner: "owner", admin: "admin" });
+  await rejects(service.deleteTeam(actor("admin"), "slug", "Team"), "forbidden");
+  await rejects(service.deleteTeam(actor("owner"), "slug", "team"), "invalid");
+  assert.deepEqual(deleted, []);
+  await service.deleteTeam(actor("owner"), "slug", "Team");
+  assert.deepEqual(deleted, ["workspace"]);
+});
+
+test("only managers see member email addresses", async () => {
+  const { service } = setup({ admin: "admin", member: "member" });
+  assert.equal((await service.listMembers("admin", "slug"))[0].email, "admin@example.com");
+  assert.ok((await service.listMembers("member", "slug")).every(({ email }) => email === undefined));
+});
+
+test("members create projects and only managers delete them by name", async () => {
+  const { access } = setup(Object.fromEntries(roles.map((role) => [role, role])));
+  const removed = [];
+  const projects = createProjectService({
+    list: async () => [], find: async () => ({ id: "project", name: "Project" }),
+    create: async (_workspace, name) => ({ id: "project", name }),
+    remove: async (_workspace, id) => { removed.push(id); return true; },
+  }, access);
+  await projects.create("member", "slug", "Project");
+  await rejects(projects.create("observer", "slug", "Project"), "forbidden");
+  await rejects(projects.remove("member", "slug", "project", "Project"), "forbidden");
+  await rejects(projects.remove("admin", "slug", "project", "Other"), "invalid");
+  await projects.remove("admin", "slug", "project", "Project");
+  assert.deepEqual(removed, ["project"]);
+});
+
+function setupInvites(initial) {
+  const team = setup(initial);
+  const links = [];
+  const requests = new Set();
+  let time = now;
+  const service = createInviteService({
+    workspaces: team.repository, access: team.access, now: () => time,
+    cipher: { encrypt: async (token) => `encrypted:${token}`, decrypt: async (value) => value.slice("encrypted:".length) },
+    repository: {
+      create: async (_workspace, link) => {
+        const created = { id: String(links.length), revokedAt: null, createdAt: time, ...link };
+        links.push(created);
+        return { id: created.id, email: created.email, expiresAt: created.expiresAt };
+      },
+      list: async () => links,
+      findByTokenHash: async (hash) => {
+        const link = links.find(({ tokenHash }) => tokenHash === hash);
+        return link && { link, workspace: team.workspace };
+      },
+      findEncryptedToken: async (_workspace, id) => links[id]?.tokenEncrypted,
+      revoke: async (_workspace, id) => Boolean(links[id] && (links[id].revokedAt = time)),
+      findRequest: async (_workspace, id) => requests.has(id) ? { userId: id } : undefined,
+      hasRequest: async (_workspace, id) => requests.has(id),
+      createRequest: async (_workspace, id) => { requests.add(id); },
+      deleteRequest: async (_workspace, id) => requests.delete(id),
+    },
+  });
+  return { ...team, links, requests, service, advance: (ms) => { time = new Date(time.getTime() + ms); } };
+}
+
+const guest = { id: "guest", email: "Guest@example.com", emailVerified: true };
+
+test("an open invite link joins only after approval with the chosen role", async () => {
+  const { service, members, requests, links } = setupInvites({ owner: "owner", admin: "admin", member: "member" });
+  await rejects(service.create("member", "slug", { duration: "7d" }), "forbidden");
+  const { token } = await service.create("admin", "slug", { duration: "7d" });
+  assert.equal(JSON.stringify(links[0].tokenHash).includes(token), false);
+  assert.equal(await service.revealToken("admin", "slug", "0"), token);
+  assert.equal((await service.preview(token)).status, "signed-out");
+  assert.equal((await service.preview(token, guest)).status, "ready");
+  assert.deepEqual(await service.accept(token, guest), { status: "pending" });
+  assert.equal((await service.preview(token, guest)).status, "pending");
+  assert.equal(members.has("guest"), false);
+  await rejects(service.approveRequest("admin", "slug", "guest", "owner"), "forbidden");
+  await service.approveRequest("admin", "slug", "guest", "observer");
+  assert.equal(members.get("guest"), "observer");
+  assert.equal(requests.size, 0);
+  await rejects(service.approveRequest("admin", "slug", "guest", "member"), "not-found");
+});
+
+test("an addressed invite admits only its verified recipient without approval", async () => {
+  const { service, members } = setupInvites({ owner: "owner" });
+  const { token } = await service.create("owner", "slug", { email: "guest@Example.com", duration: "7d" });
+  for (const user of [{ ...guest, email: "other@example.com" }, { ...guest, emailVerified: false }]) {
+    assert.equal((await service.preview(token, user)).status, "wrong-account");
+    await rejects(service.accept(token, user), "forbidden");
+  }
+  assert.deepEqual(await service.accept(token, guest), { status: "joined", slug: "slug" });
+  assert.equal(members.get("guest"), "member");
+});
+
+test("opening an invite as a member keeps the current role", async () => {
+  const { service, members } = setupInvites({ owner: "owner", guest: "observer" });
+  const { token } = await service.create("owner", "slug", { email: guest.email, duration: "never" });
+  assert.deepEqual(await service.preview(token, guest), { status: "member", slug: "slug" });
+  assert.deepEqual(await service.accept(token, guest), { status: "joined", slug: "slug" });
+  assert.equal(members.get("guest"), "observer");
+});
+
+test("expired and revoked invite links stop working", async () => {
+  const { service, advance } = setupInvites({ owner: "owner" });
+  const week = await service.create("owner", "slug", { duration: "7d" });
+  const forever = await service.create("owner", "slug", { duration: "never" });
+  advance(7 * day - 1);
+  assert.equal((await service.preview(week.token, guest)).status, "ready");
+  advance(1);
+  assert.equal((await service.preview(week.token, guest)).status, "invalid");
+  await rejects(service.accept(week.token, guest), "not-found");
+  advance(1000 * day);
+  assert.equal((await service.preview(forever.token, guest)).status, "ready");
+  await service.revoke("owner", "slug", "1");
+  assert.equal((await service.preview(forever.token, guest)).status, "invalid");
+  assert.equal((await service.preview("unknown", guest)).status, "invalid");
+});
+
+test("observers read documents but every document mutation is forbidden", async () => {
+  const { access } = setup({ observer: "observer" });
+  const called = [];
+  const repository = new Proxy({}, { get: (_target, name) => async () => {
+    called.push(name);
+    return name === "list" ? { folders: [], entries: [] } : [];
+  } });
+  const documents = createDocumentService(repository, access, { find: async () => ({ id: "project", name: "Project" }) });
+  const base = "/workspaces/:slug/projects/:projectId/documents";
+  const app = new Hono().route(base, createDocumentRoutes(documents, async () => ({ id: "observer" })));
+  const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
+  const send = (method, path, body) => app.request(`http://localhost/workspaces/slug/projects/${id}/documents${path}`, {
+    method, ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  assert.equal((await send("GET", "")).status, 200);
+  called.length = 0;
+  for (const [method, path, body] of [
+    ["POST", "", { folderId: null, title: "x" }],
+    ["PUT", `/${id}`, { title: "x", body: "", baseRevision: 1, requestId: id }],
+    ["DELETE", `/${id}`],
+    ["POST", "/folders", { parentId: null, name: "x" }],
+    ["PATCH", `/folders/${id}`, { name: "x" }],
+    ["DELETE", `/folders/${id}`],
+    ["PATCH", `/placement/entries/${id}`, { parentId: null }],
+    ["POST", `/trash/${id}`, {}],
+    ["POST", `/${id}/versions`, { revision: 1, message: "x" }],
+    ["POST", `/${id}/versions/restore`, { revision: 1, source: 1 }],
+  ]) {
+    assert.equal((await send(method, path, body)).status, 403, `${method} ${path}`);
+  }
+  assert.deepEqual(called, []);
+});
+
+test("image types come from the content and SVG is rejected", () => {
+  assert.equal(detectImageType(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
+  assert.equal(detectImageType(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
+  assert.equal(detectImageType(Buffer.from("RIFF0000WEBPVP8 ")), "image/webp");
+  for (const text of ["", "<svg xmlns='http://www.w3.org/2000/svg'/>", "RIFF0000WAVE"]) {
+    assert.equal(detectImageType(Buffer.from(text)), undefined);
+  }
+});
+
+test("login return paths stay on this site", () => {
+  for (const path of ["/", "/invite/token", "/w/slug/p/id/documents?document=1"]) assert.equal(safeNextPath(path), path);
+  for (const path of [undefined, ["/a"], "", "w", "//evil.example", "/\\evil.example", "/\t/evil.example", "/.//evil.example",
+    "https://evil.example", "javascript:alert(1)"]) {
+    assert.equal(safeNextPath(path), "/", String(path));
+  }
+  assert.equal(withNextPath("/login", "/"), "/login");
+  assert.equal(withNextPath("/login", "/invite/a?b=1"), "/login?next=%2Finvite%2Fa%3Fb%3D1");
+});
