@@ -8,6 +8,7 @@ const { groupFrames, groupSelection, moveMembers, pruneGroups, ungroup } = await
 const { tree, idea, maxProjectBytes, projectName } = await import("../src/lib/ideas.ts");
 const { createIdeaService } = await import("../src/server/application/ideas/projects.ts");
 const { createIdeaRoutes } = await import("../src/server/presentation/routes/ideas.ts");
+const { connect, linked } = await import("../src/features/ideas/connections.ts");
 hooks.deregister();
 
 const id = () => crypto.randomUUID();
@@ -16,6 +17,19 @@ const node = { id: id(), title: "通知", x: 1, y: 2, body: "", category: "", gr
 const second = { ...node, id: id() };
 const edge = { source: node.id, target: second.id };
 const board = { ...folder, kind: "board", id: id(), nodes: [node, second], edges: [edge], groups: [] };
+
+test("逆向きの接続で元の線の両端に矢印を付け、保存後も重複を防ぐ", () => {
+  const first = { ...edge, sourceHandle: "top", targetHandle: "bottom" };
+  const reverse = { source: edge.target, target: edge.source };
+  const edges = connect([], first);
+  assert.equal(linked(edges, reverse.source, reverse.target), false);
+  assert.equal(connect(edges, first), edges);
+  const both = connect(edges, reverse);
+  const saved = tree.parse([{ ...board, edges: both }])[0].edges;
+  assert.deepEqual(saved, [{ ...first, bidirectional: true }]);
+  assert.equal(connect(saved, reverse), saved);
+  assert.equal(connect(saved, first), saved);
+});
 
 test("既存のグループ同士をまとめ、親の移動と解除で子の構成、内容、接続を維持する", () => {
   const a = id(), b = id(), outer = id();
