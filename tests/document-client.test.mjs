@@ -25,7 +25,7 @@ const { markdownDecorations } = await import("../src/features/documents/markdown
 const { markdownExtensions } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
 const { useDocumentPanes } = await import("../src/features/documents/hooks/use-document-panes.ts");
-const { documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { createDocumentRequest, documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { DocumentEditor } = await import("../src/features/documents/components/document-editor.tsx");
@@ -36,6 +36,7 @@ const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = 
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
+const documentRequest = createDocumentRequest("/api/documents");
 
 test("selecting the right document in either pane preserves the split", () => {
   const panes = { left: selectTab(emptyTabs, "a"), right: selectTab(emptyTabs, "b") };
@@ -343,7 +344,7 @@ async function mountListSync(context, apply) {
   });
   let refresh;
   function List() {
-    refresh = useDocumentListSync(apply);
+    refresh = useDocumentListSync(documentRequest, apply);
     return null;
   }
   renderToStaticMarkup(createElement(List));
@@ -392,7 +393,7 @@ test("only another tab's message refreshes the document list", async (context) =
   const fetch = context.mock.method(globalThis, "fetch", async () => Response.json({ folders: [], entries: [] }));
   let refresh;
   function ListUnderTest() {
-    refresh = useDocumentListSync(apply);
+    refresh = useDocumentListSync(documentRequest, apply);
     return null;
   }
   renderToStaticMarkup(createElement(ListUnderTest));

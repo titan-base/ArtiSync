@@ -1,13 +1,13 @@
 import type { DocumentFolder } from "@/server/domain/documents/documents";
 
-export const documentsPath = "/documents";
-
+// 文書画面の中のリンクは、今開いているプロジェクトの URL からの相対パスにする。
+// null はプロジェクトの一番上を表す。
 export function folderPath(id: string | null) {
-  return `${documentsPath}?folder=${id ?? "root"}`;
+  return `?folder=${id ?? "root"}`;
 }
 
 export function entryPath(id: string) {
-  return `${documentsPath}?document=${id}`;
+  return `?document=${id}`;
 }
 
 export function getFolderTrail(folders: DocumentFolder[], id: string | null) {
@@ -24,9 +24,9 @@ export function getFolderTrail(folders: DocumentFolder[], id: string | null) {
   return trail;
 }
 
-export function getVaultFolderIds(folders: readonly DocumentFolder[], rootId: string | null) {
+// フォルダ自身と、その配下にあるすべてのフォルダの ID。
+export function getFolderSubtreeIds(folders: readonly DocumentFolder[], rootId: string) {
   const ids = new Set<string>();
-  if (!rootId) return ids;
 
   const children = new Map<string, string[]>();
   for (const { id, parentId } of folders) {

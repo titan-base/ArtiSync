@@ -4,9 +4,9 @@ import { startTransition, useLayoutEffect, useCallback, useEffect, useId, useMem
 import { useSearchParams } from "next/navigation";
 import { DocumentLink as Link } from "./document-link";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
-import { documentsPath, entryPath, folderPath, getFolderTrail, getVaultFolderIds } from "../navigation/document-navigation";
+import { entryPath, folderPath, getFolderSubtreeIds, getFolderTrail } from "../navigation/document-navigation";
 import { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, setReading, togglePin, type Pane, type PaneTabs } from "../navigation/document-pane-state";
-import { requestDocuments } from "../api/documents-api";
+import { createDocumentRequest, documentsApiPath } from "../api/documents-api";
 import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/markdown-extensions";
@@ -19,7 +19,7 @@ import { DocumentRecovery } from "./document-recovery";
 import { DocumentPlacementForm, type PlacementTarget } from "./document-placement-form";
 import { DocumentBacklinks } from "./document-backlinks";
 import { DocumentSidePanel, type SideView } from "./document-side-panel";
-import { DocumentOutgoingLinks, DocumentVaultMetadata } from "./document-metadata-panel";
+import { DocumentOutgoingLinks, DocumentProjectMetadata } from "./document-metadata-panel";
 import { DocumentPdfPanel } from "./document-pdf-panel";
 import { MarkdownProperties } from "./markdown-properties";
 import { DocumentTabs } from "./document-tabs";
@@ -27,33 +27,30 @@ import { MarkdownNavigation } from "./markdown-navigation";
 import { DocumentTrash } from "./document-trash";
 import { DocumentWorkspace } from "./document-workspace";
 import { NameForm } from "./name-form";
-import { VaultPicker } from "./vault-picker";
 import { WorkspaceHeader } from "./workspace-header";
 
 const formLabels = {
-  vault: "新規保管庫の名前",
   folder: "新規フォルダ名",
   document: "新規文書のタイトル",
   rename: "フォルダ名を変更",
 };
 
-function useWorkspaceEntries(entries: readonly DocumentListing[], folders: readonly DocumentFolder[], vaultId?: string) {
-  return useMemo(() => {
-    const vaultFolderIds = getVaultFolderIds(folders, vaultId ?? null);
-    return {
-      visibleEntries: entries.filter((item) => item.folderId ? vaultFolderIds.has(item.folderId) : !vaultId)
-        .sort((a, b) => a.position - b.position),
-      workspaceFolders: folders.filter((item) => vaultFolderIds.has(item.id)),
-    };
-  }, [entries, folders, vaultId]);
-}
+export type DocumentProject = { id: string; name: string };
 
-export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
+// ownerId はログイン中のユーザー。下書きはユーザーごとにこのブラウザーへ保存する。
+export function DocumentsScreen({ ownerId, workspace, project, projects, readOnly, initialFolders, initialEntries }: {
   ownerId: string;
+  workspace: { slug: string; name: string };
+  project: DocumentProject;
+  // 文書とフォルダの移動先に選べる、同じワークスペースのプロジェクト。
+  projects: DocumentProject[];
+  readOnly: boolean;
   initialFolders: DocumentFolder[];
   initialEntries: DocumentSummary[];
 }) {
   const params = useSearchParams();
+  const workspaceHref = `/w/${workspace.slug}`;
+  const requestDocuments = useMemo(() => createDocumentRequest(documentsApiPath(workspace.slug, project.id)), [workspace.slug, project.id]);
   const [folders, setFolders] = useState(initialFolders);
   const [entries, setEntries] = useState<DocumentListing[]>(initialEntries);
   const applyList = useCallback((nextFolders?: DocumentFolder[], nextEntries?: DocumentSummary[], loaded?: DocumentEntry) => {
@@ -62,10 +59,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       loaded?.id === item.id && loaded.revision >= item.revision
         ? { ...loaded, bodyRevision: loaded.revision, folderId: item.folderId, position: item.position } : item));
   }, []);
-  const refreshList = useDocumentListSync(applyList);
+  const refreshList = useDocumentListSync(requestDocuments, applyList);
   const [placementTarget, setPlacementTarget] = useState<PlacementTarget>();
   const moving = useRef(false);
-  const [bodySearchVault, setBodySearchVault] = useState<string>();
+  const [bodySearching, setBodySearching] = useState(false);
   const [openForm, setOpenForm] = useState<{ kind: keyof typeof formLabels; location: string; pane: Pane; target?: DocumentFolder }>();
   const [deletingId, setDeletingId] = useState<string>();
   const [actionError, setActionError] = useState("");
@@ -85,12 +82,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const [panes, setPanes] = useDocumentPanes(entry?.id);
   const folderId = entry ? entry.folderId : folderParam === "root" ? null : folderParam;
   const folder = folders.find((item) => item.id === folderId);
-  const isVault = folderParam === null && documentParam === null;
   const isMissing = documentParam !== null ? !entry : folderId !== null && !folder;
   const trail = getFolderTrail(folders, folderId);
-  const vault = trail[0];
-  const vaults = folders.filter((item) => item.parentId === null);
-  const { visibleEntries, workspaceFolders } = useWorkspaceEntries(entries, folders, vault?.id);
+  const visibleEntries = useMemo(() => [...entries].sort((a, b) => a.position - b.position), [entries]);
   const visibleById = useMemo(() => new Map(visibleEntries.map((item) => [item.id, item])), [visibleEntries]);
   const latest = useRef({ panes, visibleById });
   useLayoutEffect(() => {
@@ -137,7 +131,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       onClose={close} onCloseAll={() => close()}
       onMove={(id, direction) => updateTabs(pane, (state) => moveTab(state, id, direction, ids))}
       onPin={(id) => updateTabs(pane, (state) => togglePin(state, id))}
-      onCreate={current.folderId ? () => setForm("document", undefined, pane) : undefined} />;
+      onCreate={readOnly ? undefined : () => setForm("document", undefined, pane)} />;
   }
 
   function updateEntry(updated: DocumentEntry) {
@@ -145,13 +139,43 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       ? { ...updated, bodyRevision: updated.revision, folderId: item.folderId, position: item.position } : item));
   }
 
+  // 別のプロジェクトへ移すときに、この画面からなくなるフォルダと文書。
+  function movedDocuments(kind: PlacementTarget["kind"], id: string) {
+    const movedFolders = kind === "folders" ? getFolderSubtreeIds(folders, id) : new Set<string>();
+    return {
+      folders: movedFolders,
+      documents: kind === "entries" ? [id] : entries.filter((item) => item.folderId && movedFolders.has(item.folderId)).map((item) => item.id),
+    };
+  }
+
+  function removeMoved(moved: ReturnType<typeof movedDocuments>) {
+    const current = new URLSearchParams(window.location.search);
+    const currentFolder = current.get("folder");
+    if (moved.documents.includes(current.get("document") ?? "") || (currentFolder && moved.folders.has(currentFolder))) {
+      window.history.replaceState(null, "", folderPath(null));
+    }
+    startTransition(() => {
+      setPanes((previous) => moved.documents.reduce((panes, id) => removeDocument(panes, id), previous));
+      setFolders((previous) => previous.filter((item) => !moved.folders.has(item.id)));
+      setEntries((previous) => previous.filter((item) => !moved.documents.includes(item.id)));
+    });
+  }
+
   async function place(kind: PlacementTarget["kind"], id: string, placement: DocumentPlacement) {
     if (moving.current) throw new Error("別の移動が処理中です。");
+    const movedIds = movedDocuments(kind, id);
+    if (placement.projectId && placement.projectId !== project.id && movedIds.documents.some((item) => drafts[item] || savingIds.has(item))) {
+      throw new Error("保存していない変更があります。自動保存が終わってから移動してください。");
+    }
     moving.current = true;
     setActionError("");
     try {
       const { data, status } = await requestDocuments(`/placement/${kind}/${id}`, { method: "PATCH", body: JSON.stringify(placement) });
       if (status === 409) throw new Error(data.error);
+      if (placement.projectId && placement.projectId !== project.id) {
+        removeMoved(movedIds);
+        return;
+      }
       const positions = new Map<string, DocumentPosition>((data as DocumentPosition[]).map((item) => [item.id, item]));
       if (kind === "folders") {
         setFolders((previous) => previous.map((item) => {
@@ -170,12 +194,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(ownerId, documentKey, deletingId, updateEntry, entries);
-  const workspaceId = vault?.id ?? "root";
-  if (bodySearchVault !== undefined && bodySearchVault !== workspaceId) setBodySearchVault(undefined);
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, deletingId, updateEntry, entries);
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
-  const vaultPanel = sideView === "tags" || sideView === "properties";
-  const needsWorkspaceBodies = bodySearchVault === workspaceId || (sideOpen !== false && (sideView === "backlinks" || vaultPanel) && Boolean(sideEntry));
+  const projectPanel = sideView === "tags" || sideView === "properties";
+  const needsWorkspaceBodies = bodySearching || (sideOpen !== false && (sideView === "backlinks" || projectPanel) && Boolean(sideEntry));
   const embedTitles = new Set(openDocuments.flatMap((item) => {
     const body = drafts[item.id]?.body ?? item.body;
     return body?.includes("![[") ? [...wikiEmbedTitles(body)] : [];
@@ -193,7 +215,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     const draft = drafts[item.id];
     return { ...item, title: draft?.title ?? item.title, body: draft?.body ?? item.body };
   }), [searchableEntries, drafts]);
-  const openIds = isVault || isMissing ? [] : [...new Set([
+  const openIds = isMissing ? [] : [...new Set([
     ...openDocuments.map((item) => item.id),
     ...[...embedTitles].flatMap((title) => matchWikiDocuments(embedDocuments, title)).map((item) => item.id),
     ...pdfEmbedEntries.map((item) => item.id),
@@ -220,9 +242,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
     }));
   }
 
-  const openLoad = useDocumentContents(openKey, entries, applyBodies);
+  const openLoad = useDocumentContents(requestDocuments, openKey, entries, applyBodies);
   const workspaceLoad = useDocumentContents(
-    !isVault && !isMissing && needsWorkspaceBodies
+    requestDocuments,
+    !isMissing && needsWorkspaceBodies
       ? visibleEntries.filter((item) => !openIds.includes(item.id)).map((item) => item.id).join(",") : "",
     entries, applyBodies,
   );
@@ -232,7 +255,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   const sideTitle = sideEntry ? drafts[sideEntry.id]?.title ?? savedSideEntry?.title ?? sideEntry.title : "";
 
   useEffect(() => {
-    if (needsWorkspaceBodies && !isVault && !isMissing) return;
+    if (needsWorkspaceBodies && !isMissing) return;
     const keep = new Set([...openKey.split(","), ...draftKey.split(",")]);
     let canceled = false;
     queueMicrotask(() => {
@@ -245,7 +268,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       });
     });
     return () => { canceled = true; };
-  }, [openKey, draftKey, needsWorkspaceBodies, isVault, isMissing]);
+  }, [openKey, draftKey, needsWorkspaceBodies, isMissing]);
 
   async function refreshDocument(id: string) {
     const latest = await refreshList(id);
@@ -281,8 +304,8 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       reading={panes[pane].readingIds.includes(target.id)}
       onReadingChange={(reading) => updateTabs(pane, (tabs) => setReading(tabs, target.id, reading))}
       syncError={needsDocumentBody(target) && openLoad.error && <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />}
-      saving={savingIds.has(target.id)} deleting={deletingId === target.id}
-      recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
+      readOnly={readOnly} saving={savingIds.has(target.id)} deleting={deletingId === target.id}
+      recovery={!readOnly && !drafts[target.id] && recoveryOptions[target.id]?.length ? (
         <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
           onRecover={(record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
       ) : undefined}
@@ -341,7 +364,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
         return;
       }
       if (new URLSearchParams(window.location.search).get("folder") === target.id) {
-        window.history.replaceState(null, "", target.parentId ? folderPath(target.parentId) : documentsPath);
+        window.history.replaceState(null, "", folderPath(target.parentId));
       }
       startTransition(() => {
         setFolders((previous) => previous.filter((item) => item.id !== target.id));
@@ -386,15 +409,9 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   }
 
   async function submitName(name: string) {
-    if (form === "vault") {
-      const { data } = await requestDocuments("/vaults", { method: "POST", body: JSON.stringify({ name }) });
-      setFolders((previous) => [...previous.filter((item) => item.id !== data.id), data]);
-      return;
-    }
     if (form === "document") {
-      const folderId = openForm?.pane === "right" ? rightEntry?.folderId : entry?.folderId ?? folder?.id;
-      if (!folderId) throw new Error("文書を作る保管庫を開いてください。");
-      const { data } = await requestDocuments("", { method: "POST", body: JSON.stringify({ folderId, title: name }) });
+      const destination = openForm?.pane === "right" ? rightEntry?.folderId ?? null : folderId;
+      const { data } = await requestDocuments("", { method: "POST", body: JSON.stringify({ folderId: destination, title: name }) });
       const created: DocumentEntry = data;
       setEntries((previous) => [...previous.filter((item) => item.id !== created.id), created]);
       if (openForm?.pane === "right") selectRight(created.id);
@@ -408,7 +425,6 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
       return;
     }
     if (form === "folder") {
-      if (!folderId) throw new Error("フォルダを作る保管庫を開いてください。");
       const { data } = await requestDocuments("/folders", { method: "POST", body: JSON.stringify({ parentId: folderId, name }) });
       setFolders((previous) => [...previous.filter((item) => item.id !== data.id), data]);
     }
@@ -417,12 +433,12 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
   if (sessionExpired) return <main className="p-6"><a href="/login" className="underline">ログイン画面へ</a></main>;
 
   return (
-    <main className={`bg-slate-50 text-slate-900 ${isVault || isMissing ? "min-h-screen" : "flex h-dvh flex-col overflow-hidden"}`}>
-      <WorkspaceHeader trail={!isVault && !isMissing ? trail : undefined} title={entry?.title} />
+    <main className={`bg-slate-50 text-slate-900 ${isMissing ? "min-h-screen" : "flex h-dvh flex-col overflow-hidden"}`}>
+      <WorkspaceHeader workspace={{ name: workspace.name, href: workspaceHref }} projectName={project.name} trail={trail} title={entry?.title} />
       {recoveryError && <p role="alert" className="px-4 py-1 text-xs text-amber-900">端末の下書き保存に失敗しました。タブを閉じたり再読み込みしたりする前に、自動保存の状態を確認してください。</p>}
       {actionError && <p role="alert" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-rose-700">{actionError}</p>}
       {placementTarget && <div className="mx-auto max-w-lg px-4 pt-4">
-        <DocumentPlacementForm key={placementTarget.item.id} target={placementTarget} folders={folders} entries={entries}
+        <DocumentPlacementForm key={placementTarget.item.id} target={placementTarget} folders={folders} entries={entries} project={project} projects={projects}
           onSubmit={(placement) => place(placementTarget.kind, placementTarget.item.id, placement)}
           onClose={() => setPlacementTarget(undefined)} />
       </div>}
@@ -432,30 +448,20 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
             onSubmit={submitName} onClose={() => setForm(undefined)} />
         </div>
       )}
-      {isVault ? (
-        <VaultPicker folders={vaults}
-          onCreate={() => setForm("vault")} onRename={renameFolder} onDelete={deleteFolder}>
-          <DocumentTrash vaults={vaults} onRestore={(restored, vault) => {
-            if (vault) setFolders((previous) => previous.some((item) => item.id === vault.id)
-              ? previous.map((item) => item.id === vault.id ? vault : item)
-              : [...previous, vault]);
-            setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored].sort((a, b) => a.position - b.position));
-          }} />
-        </VaultPicker>
-      ) : isMissing ? (
+      {isMissing ? (
         <div className="mx-auto max-w-lg p-6">
           <h1 className="text-xl font-semibold">フォルダまたは文書を開けませんでした</h1>
-          <Link href={documentsPath} className="mt-4 inline-block text-violet-700 underline">保管庫へ戻る</Link>
+          <Link href={folderPath(null)} className="mt-4 inline-block text-violet-700 underline">プロジェクトの一番上へ戻る</Link>
         </div>
       ) : (
-        <DocumentWorkspace key={vault?.id ?? "root"} vault={vault}
+        <DocumentWorkspace projectName={project.name} readOnly={readOnly}
           onBodySearch={(active) => {
-            if (active && bodySearchVault !== workspaceId) void refreshList().catch(() => undefined);
-            setBodySearchVault(active ? workspaceId : undefined);
+            if (active && !bodySearching) void refreshList().catch(() => undefined);
+            setBodySearching(active);
           }}
-          searchStatus={missingWorkspace && bodySearchVault === workspaceId ? searchError ?? "本文を読み込み中…" : undefined}
+          searchStatus={missingWorkspace && bodySearching ? searchError ?? "本文を読み込み中…" : undefined}
           onRetrySearch={searchError ? () => { openLoad.retry(); workspaceLoad.retry(); } : undefined}
-          folders={workspaceFolders}
+          folders={folders}
           entries={searchableEntries}
           folderId={folderId} documentId={entry?.id}
           activePane={activePane} onActivate={setActivePane}
@@ -475,10 +481,10 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
               onClick={() => setSideOpen(sideOpen !== true)}>右パネル</button>
           </>}
           sidePanel={sideOpen !== false && sideEntry && (
-            <DocumentSidePanel id={historyPanelId} title={vaultPanel ? vault?.name ?? "保管庫" : sideTitle}
+            <DocumentSidePanel id={historyPanelId} title={projectPanel ? project.name : sideTitle}
               desktopOnly={sideOpen === undefined} onClose={() => setSideOpen(false)}
               view={sideView} onViewChange={setSideView}
-              documentOptions={!vaultPanel && entry && rightEntry && entry.id !== rightEntry.id ? [entry, rightEntry] : undefined}
+              documentOptions={!projectPanel && entry && rightEntry && entry.id !== rightEntry.id ? [entry, rightEntry] : undefined}
               documentId={sideEntry.id} onDocumentChange={setSideDocumentId}>
               {sideView === "outline" && sideEntry.body !== undefined && <MarkdownNavigation body={drafts[sideEntry.id]?.body ?? sideEntry.body} mode="outline"
                 onJump={(position) => setOutlineJump({ pane: sidePane, id: sideEntry.id, position })} />}
@@ -488,14 +494,14 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
               {sideView === "outgoing" && sideBody !== undefined && <DocumentOutgoingLinks key={sideEntry.id}
                 id={sideEntry.id} body={sideBody} entries={embedDocuments}
                 onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sidePane)}
-                onChange={deletingId === sideEntry.id ? undefined : (body) => {
+                onChange={readOnly || deletingId === sideEntry.id ? undefined : (body) => {
                   if (savedSideEntry) change(savedSideEntry, { title: sideTitle, body });
                 }} />}
-              {(sideView === "tags" || sideView === "properties") && <DocumentVaultMetadata key={sideView} mode={sideView}
+              {(sideView === "tags" || sideView === "properties") && <DocumentProjectMetadata key={sideView} mode={sideView}
                 onSelectDocument={activePane === "right" && rightEntry ? (item) => selectRight(item.id) : undefined}
                 entries={embedDocuments} />}
               {sideView === "fileProperties" && sideBody !== undefined && <MarkdownProperties key={sideEntry.id}
-                source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={deletingId === sideEntry.id ? undefined : (source) => {
+                source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={readOnly || deletingId === sideEntry.id ? undefined : (source) => {
                   if (!savedSideEntry) return;
                   const metadata = markdownFrontMatter(sideBody);
                   const block = source ? `---\n${source}\n---` : "---\n---";
@@ -511,6 +517,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
                   embedDocuments={pdfEmbedDocuments} embedRevisionKey={pdfEmbedRevisionKey} />}
               </>}
               {sideView === "history" && savedSideEntry && <DocumentHistory key={sideEntry.id}
+                request={requestDocuments} readOnly={readOnly}
                 entry={savedSideEntry} draft={drafts[sideEntry.id]}
                 onRefreshDocument={() => refreshDocument(sideEntry.id)}
                 onRestore={(restored) => {
@@ -519,7 +526,7 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
                 }} />}
               {sideView !== "pdf" && needsDocumentBody(sideEntry) && openLoad.error
                 ? <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />
-                : ((sideView !== "pdf" && sideEntry.body === undefined) || (sideView === "backlinks" || vaultPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
+                : ((sideView !== "pdf" && sideEntry.body === undefined) || (sideView === "backlinks" || projectPanel) && missingWorkspace) && <p role="status">{searchError ?? "文書を読み込み中…"}
                 {searchError && <button type="button" className="ml-2 underline" onClick={() => { openLoad.retry(); workspaceLoad.retry(); }}>再試行</button>}
               </p>}
             </DocumentSidePanel>
@@ -537,12 +544,15 @@ export function DocumentsScreen({ ownerId, initialFolders, initialEntries }: {
           ) : (
             <div>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="break-all text-2xl font-semibold">{folder?.name ?? "未分類の文書"}</h1>
+                <h1 className="break-all text-2xl font-semibold">{folder?.name ?? project.name}</h1>
               </div>
-              {folder && <div className="mt-8 rounded-xl border border-dashed border-slate-200 p-6 text-center">
-                <p className="mb-4 text-slate-700">ツリーから文書を選ぶか、このフォルダに新規文書を作成できます。</p>
-                <button onClick={() => setForm("document")} className="rounded-lg bg-violet-700 px-4 py-2 font-semibold text-white">＋ 新規文書</button>
-              </div>}
+              <div className="mt-8 rounded-xl border border-dashed border-slate-200 p-6 text-center">
+                <p className="text-slate-700">{readOnly ? "ツリーから文書を選んでください。" : "ツリーから文書を選ぶか、ここに新規文書を作成できます。"}</p>
+                {!readOnly && <button onClick={() => setForm("document")} className="mt-4 rounded-lg bg-violet-700 px-4 py-2 font-semibold text-white">＋ 新規文書</button>}
+              </div>
+              {!folder && <DocumentTrash request={requestDocuments} readOnly={readOnly} onRestore={(restored) => {
+                setEntries((previous) => [...previous.filter((item) => item.id !== restored.id), restored].sort((a, b) => a.position - b.position));
+              }} />}
             </div>
           )}
         </DocumentWorkspace>

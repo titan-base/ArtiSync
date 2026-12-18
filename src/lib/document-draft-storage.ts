@@ -54,18 +54,20 @@ export function documentDraftKeys(ownerId: string, includeMemoryOnlyOnFailure = 
   ])];
 }
 
-export function latestDocumentDraftId(ownerId: string, keys: readonly string[]) {
+// 最後に編集した下書きを開く URL。文書のあるプロジェクトのパスは、下書きと一緒に保存してある。
+export function latestDocumentDraftPath(ownerId: string, keys: readonly string[]) {
   const prefix = documentDraftStoragePrefix(ownerId);
   const drafts = keys.flatMap((key) => {
     const id = key.slice(prefix.length).split("/")[0];
     try {
-      const { changedAt } = JSON.parse(readDocumentDraft(key) ?? "{}");
-      return Number.isFinite(changedAt) ? [{ id, changedAt }] : [];
+      const { changedAt, path } = JSON.parse(readDocumentDraft(key) ?? "{}");
+      return Number.isFinite(changedAt) && typeof path === "string" && path.startsWith("/w/") ? [{ id, changedAt, path }] : [];
     } catch {
       return [];
     }
   }).sort((a, b) => b.changedAt - a.changedAt);
-  return drafts[0]?.id;
+  const [latest] = drafts;
+  return latest && `${latest.path}?document=${encodeURIComponent(latest.id)}`;
 }
 
 export function documentDraftSignOutKey(ownerId: string) {

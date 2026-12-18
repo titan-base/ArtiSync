@@ -11,10 +11,21 @@ export class DocumentRequestError extends Error {
   }
 }
 
-export async function requestDocuments(path: string, options?: RequestInit) {
+// プロジェクトごとの文書 API を呼ぶ関数。プロジェクトを開いている間は同じものを使い回す。
+export type DocumentRequest = ReturnType<typeof createDocumentRequest>;
+
+export function documentsApiPath(slug: string, projectId: string) {
+  return `/api/workspaces/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}/documents`;
+}
+
+export function createDocumentRequest(apiPath: string) {
+  return (path: string, options?: RequestInit) => requestDocuments(apiPath, path, options);
+}
+
+async function requestDocuments(apiPath: string, path: string, options?: RequestInit) {
   const headers = new Headers(options?.headers);
   if (options?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await fetch(`/api/documents${path}`, {
+  const response = await fetch(apiPath + path, {
     ...options,
     headers,
     cache: "no-store",

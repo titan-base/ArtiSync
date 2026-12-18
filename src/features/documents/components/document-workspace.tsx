@@ -7,8 +7,9 @@ import type { DocumentFileAction } from "./document-tree-file";
 import type { PlacementTarget } from "./document-placement-form";
 import type { PlaceDocument } from "./document-tree-placement";
 
-export function DocumentWorkspace({ vault, folders, entries, folderId, documentId, rightDocumentId, rightPane, sidePanel, sideControls, tabs, rightTabs, activePane, onActivate, onBodySearch, searchStatus, onRetrySearch, onSelectDocument, onOpenRight, onCreate, onRename, onDelete, onRenameDocument, onDeleteDocument, onPlace, onDropPlacement, children }: {
-  vault?: DocumentFolder;
+export function DocumentWorkspace({ projectName, readOnly, folders, entries, folderId, documentId, rightDocumentId, rightPane, sidePanel, sideControls, tabs, rightTabs, activePane, onActivate, onBodySearch, searchStatus, onRetrySearch, onSelectDocument, onOpenRight, onCreate, onRename, onDelete, onRenameDocument, onDeleteDocument, onPlace, onDropPlacement, children }: {
+  projectName: string;
+  readOnly: boolean;
   folders: DocumentFolder[];
   entries: DocumentListing[];
   folderId: string | null;
@@ -58,7 +59,7 @@ export function DocumentWorkspace({ vault, folders, entries, folderId, documentI
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <aside id="documents-tree" aria-label="フォルダと文書" className={`${showTree === undefined ? "hidden lg:block" : showTree ? "block" : "hidden"} max-h-[35dvh] min-w-0 shrink-0 overflow-y-auto overscroll-contain border-b border-slate-200 bg-slate-50 p-3 lg:max-h-none lg:w-56 lg:border-r lg:border-b-0 xl:w-68`}>
           <h2 className="mb-3 px-2 text-sm font-semibold text-slate-800">ファイル</h2>
-          <DocumentTree vault={vault} folders={folders} entries={entries} folderId={folderId} documentId={documentId}
+          <DocumentTree projectName={projectName} readOnly={readOnly} folders={folders} entries={entries} folderId={folderId} documentId={documentId}
             onBodySearch={onBodySearch} searchStatus={searchStatus} onRetrySearch={onRetrySearch}
             rightDocumentId={rightDocumentId} onSelectDocument={onSelectDocument} onOpenRight={onOpenRight}
             onCreate={onCreate} onRename={onRename} onDelete={onDelete}

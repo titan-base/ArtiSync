@@ -3,7 +3,7 @@ import type { DocumentContent, DocumentEntry, DocumentListing } from "@/server/d
 import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
   purgeDocumentDrafts, removeDocumentDraft, stopWarningAboutMemoryDrafts, writeDocumentDraft } from "@/lib/document-draft-storage";
-import { DocumentRequestError, documentSessionExpired, requestDocuments } from "../api/documents-api";
+import { DocumentRequestError, documentSessionExpired, type DocumentRequest } from "../api/documents-api";
 import { loadedDocument } from "./use-document-contents";
 
 export function matchesLoadedDocument(current: DocumentContent, baseline?: DocumentListing) {
@@ -32,8 +32,8 @@ export function restoreDocumentDraft(record: RecoveryRecord, savedRevision: numb
   return { draft, attempt };
 }
 
-async function sendSave(id: string, attempt: SaveAttempt) {
-  const send = () => requestDocuments(`/${id}`, {
+async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttempt) {
+  const send = () => request(`/${id}`, {
     method: "PUT", body: JSON.stringify(attempt), signal: AbortSignal.timeout(15_000),
   });
   try {
@@ -45,7 +45,7 @@ async function sendSave(id: string, attempt: SaveAttempt) {
   }
 }
 
-export function useDocumentDrafts(ownerId: string, documentKey: string, deletingId: string | undefined,
+export function useDocumentDrafts(request: DocumentRequest, ownerId: string, path: string, documentKey: string, deletingId: string | undefined,
   updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[]) {
   const session = authClient.useSession();
   const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
@@ -152,10 +152,10 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     const key = `${storagePrefix}${id}/${writer.current ||= crypto.randomUUID()}`;
     const changedAt = Date.now();
     const attempt = attempts.current.get(id);
-    const value = JSON.stringify({ draft, changedAt, attempt });
+    const value = JSON.stringify({ draft, changedAt, attempt, path });
     if (!writeDocumentDraft(key, value)) queueMicrotask(() => setRecoveryError(true));
     recoveryRecords.current.set(id, { key, value, changedAt, draft, attempt });
-  }, [storagePrefix]);
+  }, [storagePrefix, path]);
 
   const removeRecovery = useCallback((id: string, record: RecoveryRecord) => {
     try {
@@ -286,7 +286,7 @@ export function useDocumentDrafts(ownerId: string, documentKey: string, deleting
     setSavingIds(new Set(inFlight.current));
     setErrors((previous) => ({ ...previous, [id]: "" }));
     try {
-      const { status, data } = await sendSave(id, attempt);
+      const { status, data } = await sendSave(request, id, attempt);
       const saved: DocumentEntry = data;
       attempts.current.delete(id);
       updateEntry(saved);

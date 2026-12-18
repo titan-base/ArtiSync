@@ -3,6 +3,7 @@ import type { DocumentContent, DocumentEntry } from "@/server/domain/documents/d
 import type { EmbedCandidate } from "../markdown/markdown-embedded-content";
 import { DocumentActions } from "./document-actions";
 import { DocumentEditor } from "./document-editor";
+import { ReadingPosition } from "./reading-position";
 import { MarkdownPreview } from "./markdown-preview";
 
 export function DocumentSyncError({ error, retry }: { error: string; retry: () => void }) {
@@ -11,12 +12,13 @@ export function DocumentSyncError({ error, retry }: { error: string; retry: () =
   </p>;
 }
 
-export function DocumentPane({ reading, onReadingChange, entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
+export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
   conflict?: DocumentEntry;
   error?: string;
   syncError?: ReactNode;
+  readOnly?: boolean;
   saving: boolean;
   deleting: boolean;
   recovery?: ReactNode;
@@ -40,14 +42,14 @@ export function DocumentPane({ reading, onReadingChange, entry, syncError, draft
   onClose?: () => void;
 }) {
   const content = draft ?? entry;
-  const isReading = reading && renameRequest === undefined && headingJump === undefined && anchor === undefined;
+  const isReading = readOnly || reading && renameRequest === undefined && headingJump === undefined && anchor === undefined;
   return (
     <section aria-label={onClose ? "右の文書" : "文書"} className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <span title={content.title} className="mr-auto min-w-0 truncate text-sm font-semibold text-slate-800">{content.title}</span>
         <DocumentActions id={entry.id} title={content.title} dirty={Boolean(draft)} saving={saving}
           blocked={Boolean(conflict)} deleting={deleting} saveFailed={Boolean(draft && error)} onSave={onSave} onDelete={onDelete}
-          reading={isReading}
+          reading={isReading} readOnly={readOnly}
           onReading={() => onReadingChange(!isReading)}
           onRename={() => { onReadingChange(false); onRename(); }} />
         {onClose && <button type="button" onClick={onClose} className="rounded-lg px-2 py-2 text-sm text-violet-700 hover:bg-violet-100">右ペインを閉じる</button>}
@@ -80,13 +82,15 @@ export function DocumentPane({ reading, onReadingChange, entry, syncError, draft
           <MarkdownPreview body={content.body} embedContext={{ id: entry.id, title: content.title, documents: embedDocuments }}
             onOpenWiki={onOpenWiki} />
         </article>}
-        <div hidden={isReading}>
+        {readOnly && <ReadingPosition body={content.body} headingJump={headingJump} onHeadingJumpConsumed={onHeadingJumpConsumed}
+          anchor={anchor} onAnchorConsumed={onAnchorConsumed} />}
+        {!readOnly && <div hidden={isReading}>
           <DocumentEditor id={entry.id} content={content} renameRequest={renameRequest} anchor={anchor} embedDocuments={embedDocuments}
             onRenameConsumed={(version) => { onReadingChange(false); onRenameConsumed(version); }}
             onHeadingJumpConsumed={(jump) => { onReadingChange(false); onHeadingJumpConsumed(jump); }}
             onAnchorConsumed={(consumed) => { onReadingChange(false); onAnchorConsumed(consumed); }} replacement={replacement}
             headingJump={headingJump} onOpenWiki={onOpenWiki} onChange={onChange} />
-        </div>
+        </div>}
       </div>
     </section>
   );

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
-import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftId, notifyDocumentSignOut } from "@/lib/document-draft-storage";
+import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftPath, notifyDocumentSignOut } from "@/lib/document-draft-storage";
 
 // 表示中はセッションを更新し、ログアウト操作を受け付ける。
 export function SignOutButton({ ownerId }: { ownerId: string }) {
@@ -20,10 +20,9 @@ export function SignOutButton({ ownerId }: { ownerId: string }) {
         void signOut();
         return;
       }
-      const id = latestDocumentDraftId(ownerId, keys);
-      setReturnPath(id ? `/documents?document=${encodeURIComponent(id)}` : "/documents");
+      setReturnPath(latestDocumentDraftPath(ownerId, keys) ?? "/");
     } catch {
-      setReturnPath("/documents");
+      setReturnPath("/");
     }
   }
 

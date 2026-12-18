@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
-import { documentChangesChannel, documentChangesTabId, requestDocuments } from "../api/documents-api";
+import { documentChangesChannel, documentChangesTabId, type DocumentRequest } from "../api/documents-api";
 import { fetchDocumentContents } from "./use-document-contents";
 
 export function mergeDocumentList(previous: DocumentListing[], entries: DocumentSummary[]): DocumentListing[] {
@@ -17,7 +17,7 @@ export function onDocumentListMessage(message: unknown, synchronize: () => void)
   if (message !== documentChangesTabId) synchronize();
 }
 
-export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?: DocumentSummary[], loaded?: DocumentEntry) => void) {
+export function useDocumentListSync(request: DocumentRequest, apply: (folders?: DocumentFolder[], entries?: DocumentSummary[], loaded?: DocumentEntry) => void) {
   const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
   const generation = useRef(0);
   const needsSync = useRef(false);
@@ -32,8 +32,8 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
     pending.current = { controller, documentId: id };
     try {
       const [list, [loaded]] = await Promise.all([
-        requestDocuments("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
-        id ? fetchDocumentContents([id], controller.signal) : [],
+        request("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
+        id ? fetchDocumentContents(request, [id], controller.signal) : [],
       ]);
       if (!controller.signal.aborted) {
         if (generation.current === started) {
@@ -55,7 +55,7 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
         }
       }
     }
-  }, [apply]);
+  }, [request, apply]);
 
   useEffect(() => {
     const invalidate = () => {

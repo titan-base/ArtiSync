@@ -7,7 +7,7 @@ import { createProjectService } from "./application/projects/projects";
 import { createWorkspaceAccess } from "./application/workspaces/access";
 import { createWorkspaceService } from "./application/workspaces/workspaces";
 import { auth, enabledProviders } from "./infrastructure/auth/auth";
-import { personalDocuments } from "./infrastructure/documents/documents";
+import { documentRepository } from "./infrastructure/documents/documents";
 import { projectRepository } from "./infrastructure/projects/projects";
 import { workspaces } from "./infrastructure/workspaces/workspaces";
 import { createApp } from "./presentation/app";
@@ -18,21 +18,16 @@ const workspaceAccess = createWorkspaceAccess(workspaces);
 
 export const workspaceService = createWorkspaceService({ repository: workspaces, access: workspaceAccess });
 export const projectService = createProjectService(projectRepository, workspaceAccess);
-export const documentService = createDocumentService(personalDocuments);
+export const documentService = createDocumentService(documentRepository, workspaceAccess, projectRepository);
 
 // API のルーティングと Better Auth の実装を結び付ける。
 export const app = createApp(auth.handler, {
-  documents: createDocumentRoutes(documentService, getDocumentOwner),
+  documents: createDocumentRoutes(documentService, getLoginUser),
   workspaces: createWorkspaceRoutes({ workspaces: workspaceService, projects: projectService, getUser: getLoginUser }),
 });
 export { enabledProviders };
 export { OperationError } from "./application/workspaces/workspaces";
 export { startDocumentSaveRequestCleanup } from "./infrastructure/documents/save-request-cleanup";
-
-export async function getDocumentOwner(headers: Headers) {
-  const { state, session } = await resolveRequestLogin(headers);
-  return state === "ready" ? session?.user.id ?? null : null;
-}
 
 // パスキーの登録まで済ませたユーザーだけを返す。
 export async function getLoginUser(headers: Headers) {

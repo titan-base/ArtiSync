@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { DocumentContent, DocumentEntry, DocumentVersionSummary } from "@/server/domain/documents/documents";
-import { requestDocuments } from "../api/documents-api";
+import type { DocumentRequest } from "../api/documents-api";
 import { DocumentDiff } from "./document-diff";
 import { MarkdownPreview } from "./markdown-preview";
 
@@ -19,7 +19,9 @@ export function resolveHistoryComparison(comparison: string, versions?: Document
     ? comparison : "previous";
 }
 
-export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: {
+export function DocumentHistory({ request, readOnly, entry, draft, onRestore, onRefreshDocument }: {
+  request: DocumentRequest;
+  readOnly?: boolean;
   entry: DocumentEntry;
   draft?: DocumentContent;
   onRestore: (entry: DocumentEntry) => void;
@@ -69,7 +71,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
 
   useEffect(() => {
     const controller = new AbortController();
-    requestDocuments(`/${id}/versions`, {
+    request(`/${id}/versions`, {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
     }).then(({ data }) => {
       if (!controller.signal.aborted) setPage(data);
@@ -85,13 +87,13 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
       loadMoreController.current = null;
       setLoadingMore(false);
     };
-  }, [id, refresh]);
+  }, [request, id, refresh]);
 
   useEffect(() => {
     if (!versionKey) return;
     const controller = new AbortController();
     void Promise.all(versionKey.split(",").map(async (revision) => {
-      const { data } = await requestDocuments(`/${id}/versions/${revision}`, {
+      const { data } = await request(`/${id}/versions/${revision}`, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       });
       return [revision, data] as const;
@@ -101,7 +103,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
       if (!controller.signal.aborted) setContentError(failure instanceof Error ? failure.message : "版の本文を取得できませんでした。");
     });
     return () => controller.abort();
-  }, [id, versionKey, refresh]);
+  }, [request, id, versionKey, refresh]);
 
   function cancelLoadMore() {
     loadMoreController.current?.abort();
@@ -137,7 +139,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     loadMoreController.current = controller;
     setLoadingMore(true);
     try {
-      const { data } = await requestDocuments(`/${id}/versions?before=${cursor}`, {
+      const { data } = await request(`/${id}/versions?before=${cursor}`, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       });
       if (controller.signal.aborted) return;
@@ -158,7 +160,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     setRecording(true);
     setRecordError("");
     try {
-      const { status, data } = await requestDocuments(`/${id}/versions`, {
+      const { status, data } = await request(`/${id}/versions`, {
         method: "POST", signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({ revision: entry.revision, message: message.trim() }),
       });
@@ -188,7 +190,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
     setRecording(true);
     setRecordError("");
     try {
-      const { status, data } = await requestDocuments(`/${id}/versions/restore`, {
+      const { status, data } = await request(`/${id}/versions/restore`, {
         method: "POST", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ revision: entry.revision, source }),
       });
       if (status === 409) {
@@ -209,7 +211,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
 
   return (
     <section className="min-w-0 space-y-3" aria-label="編集履歴">
-      <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void record(); }}>
+      {!readOnly && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void record(); }}>
         <label className="block text-sm font-semibold">変更メッセージ
           <textarea readOnly={recording} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={240} rows={2}
             onKeyDown={(event) => {
@@ -225,8 +227,8 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
         </button>
         {draft && <p role="status" className="text-xs text-slate-600">自動保存が完了すると記録できます。</p>}
         {recordError && <p role="alert" className="text-sm text-rose-700">{recordError}</p>}
-      </form>
-      {baselineReady && <details open={!active} className="space-y-2 rounded-md border border-slate-200 bg-white p-2">
+      </form>}
+      {!readOnly && baselineReady && <details open={!active} className="space-y-2 rounded-md border border-slate-200 bg-white p-2">
         <summary className="cursor-pointer text-sm font-semibold">未記録の変更</summary>
         <DocumentDiff before={latest} after={{ ...current, title: current.title.trim() }} />
       </details>}
@@ -248,7 +250,7 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
                 aria-pressed={active?.revision === version.revision}
                 className="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-slate-100 aria-pressed:bg-violet-100">
                 <span className="block whitespace-pre-wrap break-words font-medium">{version.message ?? (version.revision === 1 ? "文書を作成" : "保存した版")}</span>
-                <span className="text-xs text-slate-500">版 {version.revision} · <time dateTime={version.createdAt}>{dateFormat.format(new Date(version.createdAt))}</time></span>
+                <span className="text-xs text-slate-500">版 {version.revision} · <time dateTime={version.createdAt}>{dateFormat.format(new Date(version.createdAt))}</time>{version.editorName && ` · ${version.editorName}`}</span>
               </button>
             </li>
           ))}
@@ -272,9 +274,9 @@ export function DocumentHistory({ entry, draft, onRestore, onRefreshDocument }: 
           </label>
           {(comparisonRevision === undefined || comparisonContent) &&
             <DocumentDiff before={comparisonContent} after={activeContent} />}
-          <button type="button" className="rounded-md border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50"
+          {!readOnly && <button type="button" className="rounded-md border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50"
             disabled={Boolean(draft) || pending || recording || Boolean(error)}
-            onClick={() => void restore(active.revision)}>この版を復元</button>
+            onClick={() => void restore(active.revision)}>この版を復元</button>}
           <details>
             <summary className="cursor-pointer text-sm">この版の全文</summary>
             <h4 className="break-all font-semibold">{active.title}</h4>
