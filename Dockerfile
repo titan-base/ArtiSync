@@ -29,6 +29,9 @@ COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
+# 画像のボリュームは、最初にこのディレクトリの所有者を引き継ぐ。node ユーザーが書き込めるようにしておく。
+RUN mkdir -p /data/images && chown node:node /data/images
+
 # 一般ユーザー node で起動する。ホスト側へのポート公開は Compose で設定する。
 USER node
 EXPOSE 3000

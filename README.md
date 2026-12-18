@@ -29,7 +29,18 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
    ```
 
-3. 新規DBまたはマイグレーション管理済みのDBなら `docker compose up --build` で起動します。PostgreSQL の起動後、未適用のマイグレーションを実行し、開発サーバーがポート3000で起動します。
+3. 同じコマンドで別の値を作り、`.env` の `INVITE_TOKEN_KEY` に設定します。招待リンクを作るときと、もう一度コピーするときに使います。値を変えると、それまでのリンクは再コピーできなくなりますが、配ったリンクは使えます。
+
+4. 新規DBまたはマイグレーション管理済みのDBなら `docker compose up --build` で起動します。PostgreSQL の起動後、未適用のマイグレーションを実行し、開発サーバーがポート3000で起動します。
+
+### ワークスペースへの移行（マイグレーション 0006）
+
+文書の置き場所が、Vault からワークスペースとプロジェクトに変わりました。それまでの文書は引き継がないため、文書の入ったDBではマイグレーション `0006_workspaces` が失敗します。開発DBは作り直してください。次のコマンドは、ユーザー、ログイン情報、文書を含むDBのデータをすべて消します。
+
+```sh
+docker compose down -v
+docker compose up --build
+```
 
 ### 過去に db:push で構築した開発DBの移行
 
