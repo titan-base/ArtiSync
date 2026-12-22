@@ -1,0 +1,97 @@
+name: CD SSH check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.repository == 'titan-base/ArtiSync' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Verify unauthenticated Access denial
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_HOST" == artisync-cd.nemukemo.f5.si && "$DEPLOY_USER" == artisync-deploy ]] || {
+            echo "::error::Check DEPLOY_HOST and DEPLOY_USER"
+            exit 1
+          }
+          result=$(curl --silent --show-error --max-time 20 --output /dev/null \
+            --write-out '%{http_code} %{redirect_url}' "https://$DEPLOY_HOST/")
+          case "$result" in
+            "401 "*|"403 "*|"302 https://nemukemo-sotuken.cloudflareaccess.com/cdn-cgi/access/login/"*) ;;
+            *) echo "::error::Unexpected anonymous response: ${result:0:3}"; exit 1 ;;
+          esac
+          echo "Anonymous request blocked (HTTP ${result:0:3})"
+
+      - name: Install cloudflared from Cloudflare's signed repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared noble main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
+          sudo apt-get update
+          sudo apt-get install -y cloudflared
+          cloudflared --version
+
+      - name: Verify pinned SSH host and forced response
+        shell: python
+        env:
+          KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+          PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          import os
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          host = os.environ["DEPLOY_HOST"]
+          user = os.environ["DEPLOY_USER"]
+          for name in ("PRIVATE_KEY", "KNOWN_HOSTS", "TUNNEL_SERVICE_TOKEN_ID", "TUNNEL_SERVICE_TOKEN_SECRET"):
+              if not os.environ.get(name, "").strip():
+                  raise SystemExit(f"Missing production setting: {name}")
+
+          for name in ("TUNNEL_SERVICE_TOKEN_ID", "TUNNEL_SERVICE_TOKEN_SECRET"):
+              if os.environ[name] != os.environ[name].strip():
+                  raise SystemExit(f"{name} has leading or trailing whitespace. Check production secrets.")
+
+          known = os.environ.pop("KNOWN_HOSTS").strip()
+          parts = known.split()
+          if len(known.splitlines()) != 1 or len(parts) < 3 or parts[:2] != [host, "ssh-ed25519"]:
+              raise SystemExit("Expected one known_hosts line: DEPLOY_HOST ssh-ed25519 PUBLIC_KEY")
+          key = os.environ.pop("PRIVATE_KEY").replace("\r", "").strip()
+          os.umask(0o077)
+          with tempfile.TemporaryDirectory() as directory:
+              identity = Path(directory) / "identity"
+              hosts = Path(directory) / "known_hosts"
+              identity.write_text(key + "\n")
+              hosts.write_text(known + "\n")
+              # ForceCommand が無効なら false は失敗する。更新処理は一切呼ばない。
+              command = [
+                  "ssh", "-F", "/dev/null", "-T", "-i", str(identity),
+                  "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                  "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+                  "-o", f"UserKnownHostsFile={hosts}", "-o", "ConnectTimeout=20",
+                  "-o", "ProxyCommand=cloudflared access ssh --hostname %h",
+                  f"{user}@{host}", "false",
+              ]
+              try:
+                  result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=45)
+              except subprocess.TimeoutExpired:
+                  raise SystemExit("SSH check timed out after 45 seconds. Check Access and tunnel connectivity.") from None
+              if result.returncode == 255:
+                  raise SystemExit("SSH error (exit 255). Check Access, tunnel connectivity, host key and SSH credentials.")
+              if result.returncode != 0:
+                  raise SystemExit(f"SSH command failed (exit {result.returncode}). Check ForceCommand.")
+              if result.stdout != b"ARTISYNC_CD_OK\n":
+                  raise SystemExit(f"Unexpected ForceCommand response ({len(result.stdout)} bytes). Expected ARTISYNC_CD_OK followed by LF.")
+              print("ARTISYNC_CD_OK")
