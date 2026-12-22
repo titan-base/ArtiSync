@@ -41,6 +41,11 @@ export const invites: InviteRepository = {
     return revoked.length > 0;
   },
 
+  async revokeAddressed(workspaceId, email) {
+    await db.update(inviteLinks).set({ revokedAt: new Date() })
+      .where(and(eq(inviteLinks.workspaceId, workspaceId), eq(inviteLinks.email, email), isNull(inviteLinks.revokedAt)));
+  },
+
   async listRequests(workspaceId) {
     return db.select({
       id: joinRequests.id, userId: joinRequests.userId, name: user.name, email: user.email, createdAt: joinRequests.createdAt,

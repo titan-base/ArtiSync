@@ -44,6 +44,8 @@ export interface InviteRepository {
   findByTokenHash(tokenHash: string): Promise<{ link: InviteLink; workspace: Workspace } | undefined>;
   findEncryptedToken(workspaceId: string, id: string): Promise<string | undefined>;
   revoke(workspaceId: string, id: string): Promise<boolean>;
+  // その宛先のリンクをすべて取り消す。email は小文字で渡す。
+  revokeAddressed(workspaceId: string, email: string): Promise<void>;
   listRequests(workspaceId: string): Promise<JoinRequest[]>;
   findRequest(workspaceId: string, id: string): Promise<{ userId: string } | undefined>;
   hasRequest(workspaceId: string, userId: string): Promise<boolean>;

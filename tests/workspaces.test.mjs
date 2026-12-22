@@ -23,6 +23,10 @@ function setup(initial, kind = "team") {
   const workspace = { id: "workspace", slug: "slug", name: "Team", kind, iconId: null };
   const members = new Map(Object.entries(initial));
   const deleted = [];
+  const links = [];
+  const revokeAddressed = async (_workspace, email) => {
+    for (const link of links) if (link.email === email) link.revokedAt ??= now;
+  };
   const repository = {
     findMembership: async (userId, slug) => slug === workspace.slug && members.has(userId)
       ? { workspace, memberId: userId, userId, role: members.get(userId) } : undefined,
@@ -43,10 +47,20 @@ function setup(initial, kind = "team") {
   };
   const access = createWorkspaceAccess(repository);
   const service = createWorkspaceService({
-    repository, access, invites: { countRequests: async () => new Map() },
+    repository, access, invites: { countRequests: async () => new Map(), revokeAddressed },
     images: { listIds: async () => [] }, storage: { remove: async () => {} },
   });
-  return { workspace, members, deleted, repository, access, service };
+  return { workspace, members, deleted, links, revokeAddressed, repository, access, service };
+}
+
+// 本番と同じように、メンバーの変更を並んだ順に 1 件ずつ行う。
+function serialize(repository) {
+  let previous = Promise.resolve();
+  repository.exclusively = (_id, work) => {
+    const current = previous.then(work, work);
+    previous = current.catch(() => {});
+    return current;
+  };
 }
 
 const actor = (userId) => ({ userId, headers: new Headers() });
@@ -143,7 +157,7 @@ test("members create projects and only managers delete them by name", async () =
 
 function setupInvites(initial) {
   const team = setup(initial);
-  const links = [];
+  const { links } = team;
   const requests = new Set();
   let time = now;
   const service = createInviteService({
@@ -162,13 +176,14 @@ function setupInvites(initial) {
       },
       findEncryptedToken: async (_workspace, id) => links[id]?.tokenEncrypted,
       revoke: async (_workspace, id) => Boolean(links[id] && (links[id].revokedAt = time)),
+      revokeAddressed: team.revokeAddressed,
       findRequest: async (_workspace, id) => requests.has(id) ? { userId: id } : undefined,
       hasRequest: async (_workspace, id) => requests.has(id),
       createRequest: async (_workspace, id) => { requests.add(id); },
       deleteRequest: async (_workspace, id) => requests.delete(id),
     },
   });
-  return { ...team, links, requests, service, advance: (ms) => { time = new Date(time.getTime() + ms); } };
+  return { ...team, requests, service, team: team.service, advance: (ms) => { time = new Date(time.getTime() + ms); } };
 }
 
 const guest = { id: "guest", email: "Guest@example.com", emailVerified: true };
@@ -200,6 +215,68 @@ test("an addressed invite admits only its verified recipient without approval", 
   }
   assert.deepEqual(await service.accept(token, guest), { status: "joined", slug: "slug" });
   assert.equal(members.get("guest"), "member");
+});
+
+test("joining with an addressed invite uses up every link to that address", async () => {
+  const { service, members } = setupInvites({ owner: "owner" });
+  const first = await service.create("owner", "slug", { email: "Guest@example.com", duration: "never" });
+  const second = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
+  const other = await service.create("owner", "slug", { email: "other@example.com", duration: "7d" });
+  const open = await service.create("owner", "slug", { duration: "7d" });
+  await service.accept(first.token, guest);
+  members.delete("guest");
+  for (const { token } of [first, second]) {
+    assert.equal((await service.preview(token, guest)).status, "invalid");
+    await rejects(service.accept(token, guest), "not-found");
+  }
+  assert.equal(members.has("guest"), false);
+  assert.equal((await service.preview(other.token)).status, "signed-out");
+  assert.equal((await service.preview(open.token)).status, "signed-out");
+});
+
+test("opening an addressed invite twice at once joins once without an error", async () => {
+  const { service, members, repository } = setupInvites({ owner: "owner" });
+  serialize(repository);
+  const { token } = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
+  const joined = { status: "joined", slug: "slug" };
+  assert.deepEqual(await Promise.all([service.accept(token, guest), service.accept(token, guest)]), [joined, joined]);
+  assert.equal(members.get("guest"), "member");
+});
+
+test("an addressed invite revoked while waiting does not admit anyone", async () => {
+  const { service, members, repository } = setupInvites({ owner: "owner" });
+  const { token } = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
+  repository.exclusively = async (_id, work) => {
+    await service.revoke("owner", "slug", "0");
+    return work();
+  };
+  await rejects(service.accept(token, guest), "not-found");
+  assert.equal(members.has("guest"), false);
+});
+
+test("removed or departed members cannot return with a link sent to them", async () => {
+  for (const leave of [
+    (team) => team.removeMember(actor("owner"), "slug", "guest"),
+    (team) => team.leave(actor("guest"), "slug"),
+  ]) {
+    // 参加したあとに作られたリンクも取り消す。
+    const { service, team, members } = setupInvites({ owner: "owner", guest: "observer" });
+    const old = await service.create("owner", "slug", { email: guest.email, duration: "never" });
+    await leave(team);
+    await rejects(service.accept(old.token, guest), "not-found");
+    assert.equal(members.has("guest"), false);
+    const fresh = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
+    await service.accept(fresh.token, guest);
+    assert.equal(members.get("guest"), "member");
+  }
+});
+
+test("a refused removal or departure keeps the links", async () => {
+  const { service, team } = setupInvites({ owner: "owner", admin: "admin" });
+  const { token } = await service.create("owner", "slug", { email: "owner@example.com", duration: "7d" });
+  await rejects(team.removeMember(actor("admin"), "slug", "owner"), "forbidden");
+  await rejects(team.leave(actor("owner"), "slug"), "conflict");
+  assert.equal((await service.preview(token)).status, "signed-out");
 });
 
 test("opening an invite as a member keeps the current role", async () => {

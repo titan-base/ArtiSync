@@ -20,6 +20,12 @@ export function createInviteService({ repository, workspaces, cipher, access, no
     return invite && isInviteActive(invite.link, now()) ? invite : undefined;
   }
 
+  async function requireActive(token: string) {
+    const invite = await findActive(token);
+    if (!invite) throw new OperationError("not-found", "この招待リンクは使えません。期限が切れたか、取り消されています。");
+    return invite;
+  }
+
   return {
     async create(userId: string, slug: string, { email, duration }: { email?: string; duration: InviteDuration }) {
       const { workspace } = await access.manageTeam(userId, slug);
@@ -94,18 +100,25 @@ export function createInviteService({ repository, workspaces, cipher, access, no
     },
 
     async accept(token: string, user: InviteUser) {
-      const invite = await findActive(token);
-      if (!invite) throw new OperationError("not-found", "この招待リンクは使えません。期限が切れたか、取り消されています。");
-      const { link, workspace } = invite;
+      const { link, workspace } = await requireActive(token);
       // すでにメンバーの人のロールは変えない。
       if (await workspaces.findMembership(user.id, workspace.slug)) return { status: "joined" as const, slug: workspace.slug };
       if (!canUseInvite(link, user)) throw new OperationError("forbidden", "このアカウントでは参加できません。");
-      if (link.email === null) {
+      const { email } = link;
+      if (email === null) {
         await repository.createRequest(workspace.id, user.id);
         return { status: "pending" as const };
       }
-      await workspaces.addMember(workspace.id, user.id, "member");
-      await repository.deleteRequest(workspace.id, user.id);
+      await workspaces.exclusively(workspace.id, async () => {
+        // 同時に 2 回開いた場合は、先の 1 回で参加できている。
+        if (await workspaces.findMembership(user.id, workspace.slug)) return;
+        // 順番を待つ間に、リンクが取り消されていることがある。
+        await requireActive(token);
+        await workspaces.addMember(workspace.id, user.id, "member");
+        await repository.deleteRequest(workspace.id, user.id);
+        // 外されたあとに同じリンクで戻れないよう、使い終わったリンクを残さない。
+        await repository.revokeAddressed(workspace.id, email.toLowerCase());
+      });
       return { status: "joined" as const, slug: workspace.slug };
     },
   };

@@ -10,7 +10,7 @@ export { workspaceRoles, type Actor } from "../../domain/workspaces/workspaces";
 export function createWorkspaceService({ repository, access, invites, images, storage }: {
   repository: WorkspaceRepository;
   access: WorkspaceAccess;
-  invites: Pick<InviteRepository, "countRequests">;
+  invites: Pick<InviteRepository, "countRequests" | "revokeAddressed">;
   images: Pick<ImageRepository, "listIds">;
   storage: Pick<ImageStorage, "remove">;
 }) {
@@ -88,6 +88,8 @@ export function createWorkspaceService({ repository, access, invites, images, st
         const { members, target } = await findMember(workspace.id, memberId);
         if (!canManageMember(role, target.role)) throw new OperationError("forbidden", "owner を外せるのは owner だけです。");
         if (isLastOwner(members, memberId)) throw new OperationError("conflict", "最後の owner は外せません。");
+        // 本人宛てのリンクが残っていると、承認なしで戻れてしまう。
+        await invites.revokeAddressed(workspace.id, target.email.toLowerCase());
         await repository.removeMember(actor, workspace.id, memberId);
       });
     },
@@ -95,9 +97,12 @@ export function createWorkspaceService({ repository, access, invites, images, st
     async leave(actor: Actor, slug: string) {
       const { workspace, memberId } = await access.manageTeam(actor.userId, slug, () => true);
       await repository.exclusively(workspace.id, async () => {
-        if (isLastOwner(await repository.listMembers(workspace.id), memberId)) {
+        const { members, target } = await findMember(workspace.id, memberId);
+        if (isLastOwner(members, memberId)) {
           throw new OperationError("conflict", "最後の owner は抜けられません。先に owner の権利を譲ってください。");
         }
+        // observer に下げられた人が、抜けて入り直して member に戻れないようにする。
+        await invites.revokeAddressed(workspace.id, target.email.toLowerCase());
         await repository.leave(actor, workspace.id);
       });
     },
