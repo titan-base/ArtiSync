@@ -60,9 +60,14 @@ jobs:
               if not os.environ.get(name, "").strip():
                   raise SystemExit(f"Missing production setting: {name}")
 
+          for name in ("TUNNEL_SERVICE_TOKEN_ID", "TUNNEL_SERVICE_TOKEN_SECRET"):
+              if os.environ[name] != os.environ[name].strip():
+                  raise SystemExit(f"{name} has leading or trailing whitespace. Check production secrets.")
+
           known = os.environ.pop("KNOWN_HOSTS").strip()
-          if len(known.splitlines()) != 1 or known.split()[:2] != [host, "ssh-ed25519"]:
-              raise SystemExit("Expected one ED25519 known_hosts entry for DEPLOY_HOST")
+          parts = known.split()
+          if len(known.splitlines()) != 1 or len(parts) < 3 or parts[:2] != [host, "ssh-ed25519"]:
+              raise SystemExit("Expected one known_hosts line: DEPLOY_HOST ssh-ed25519 PUBLIC_KEY")
           key = os.environ.pop("PRIVATE_KEY").replace("\r", "").strip()
           os.umask(0o077)
           with tempfile.TemporaryDirectory() as directory:
@@ -79,7 +84,14 @@ jobs:
                   "-o", "ProxyCommand=cloudflared access ssh --hostname %h",
                   f"{user}@{host}", "false",
               ]
-              result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=45)
-              if result.returncode or result.stdout != b"ARTISYNC_CD_OK\n":
-                  raise SystemExit(f"SSH check failed (exit {result.returncode}). Check Access, keys and ForceCommand.")
+              try:
+                  result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=45)
+              except subprocess.TimeoutExpired:
+                  raise SystemExit("SSH check timed out after 45 seconds. Check Access and tunnel connectivity.") from None
+              if result.returncode == 255:
+                  raise SystemExit("SSH error (exit 255). Check Access, tunnel connectivity, host key and SSH credentials.")
+              if result.returncode != 0:
+                  raise SystemExit(f"SSH command failed (exit {result.returncode}). Check ForceCommand.")
+              if result.stdout != b"ARTISYNC_CD_OK\n":
+                  raise SystemExit(f"Unexpected ForceCommand response ({len(result.stdout)} bytes). Expected ARTISYNC_CD_OK followed by LF.")
               print("ARTISYNC_CD_OK")
