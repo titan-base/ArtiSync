@@ -279,6 +279,29 @@ test("a refused removal or departure keeps the links", async () => {
   assert.equal((await service.preview(token)).status, "signed-out");
 });
 
+test("an approval waiting in line fails once the approver loses the right", async () => {
+  for (const [change, role, kind] of [
+    [(team) => team.changeRole(actor("owner"), "slug", "approver", "admin"), "owner", "forbidden"],
+    [(team) => team.changeRole(actor("owner"), "slug", "approver", "member"), "member", "forbidden"],
+    [(team) => team.removeMember(actor("owner"), "slug", "approver"), "member", "not-found"],
+  ]) {
+    const { service, team, members, requests, repository } = setupInvites({ owner: "owner", approver: "owner" });
+    serialize(repository);
+    requests.add("guest");
+    // 先に降格を並ばせ、承認が最初の権限確認を通ってから進める。
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const blocker = repository.exclusively("workspace", () => gate);
+    const changed = change(team);
+    const approved = rejects(service.approveRequest("approver", "slug", "guest", role), kind);
+    await new Promise(setImmediate);
+    release();
+    await Promise.all([blocker, changed, approved]);
+    assert.equal(members.has("guest"), false);
+    assert.equal(requests.has("guest"), true);
+  }
+});
+
 test("opening an invite as a member keeps the current role", async () => {
   const { service, members } = setupInvites({ owner: "owner", guest: "observer" });
   const { token } = await service.create("owner", "slug", { email: guest.email, duration: "never" });

@@ -66,10 +66,12 @@ export function createInviteService({ repository, workspaces, cipher, access, no
     },
 
     async approveRequest(userId: string, slug: string, id: string, role: WorkspaceRole) {
-      const { workspace, role: actorRole } = await access.manageTeam(userId, slug);
-      if (!canAssignRole(actorRole, role)) throw new OperationError("forbidden", "owner として迎えられるのは owner だけです。");
+      const { workspace } = await access.manageTeam(userId, slug);
       // 承認と却下が重なったときに、却下した人を参加させない。
       await workspaces.exclusively(workspace.id, async () => {
+        // 順番を待つ間に、承認する人が降格されたり外されたりしていることがある。
+        const { role: actorRole } = await access.manageTeam(userId, slug);
+        if (!canAssignRole(actorRole, role)) throw new OperationError("forbidden", "owner として迎えられるのは owner だけです。");
         const request = await repository.findRequest(workspace.id, id);
         if (!request) throw new OperationError("not-found", "参加申請が見つかりません。");
         await workspaces.addMember(workspace.id, request.userId, role);
