@@ -74,8 +74,9 @@ export function InviteLinks({ slug, links }: { slug: string; links: InviteLinkIt
             })}>コピー</button>}
             <button type="button" disabled={pending} className={dangerButton} onClick={() => {
               if (!window.confirm("この招待リンクを取り消しますか？")) return;
-              void run(() => requestApi(path(`/${link.id}`), { method: "DELETE" })).then(() => {
-                setShown(undefined);
+              void run(() => requestApi(path(`/${link.id}`), { method: "DELETE" })).then((revoked) => {
+                if (revoked) setShown(undefined);
+                // 失敗したときも、ほかの人の変更を反映するために読み直す。
                 router.refresh();
               });
             }}>取り消す</button>
