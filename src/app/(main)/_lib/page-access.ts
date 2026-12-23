@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { withNextPath } from "@/lib/next-path";
-import { getLoginUser, OperationError } from "@/server/bootstrap";
+import { getLoginUser, OperationError, projectService, workspaceService } from "@/server/bootstrap";
 
 // ログインしていなければログイン画面へ移し、ログイン後に path へ戻す。
 export async function requirePageUser(path: string) {
@@ -16,4 +16,13 @@ export async function orNotFound<T>(result: Promise<T>): Promise<T> {
     if (error instanceof OperationError && error.kind === "not-found") notFound();
     throw error;
   }
+}
+
+// プロジェクトの画面に出すワークスペースとプロジェクト。
+export async function getPageProject(userId: string, slug: string, projectId: string) {
+  const [workspace, projects] = await orNotFound(Promise.all([
+    workspaceService.get(userId, slug), projectService.list(userId, slug),
+  ]));
+  const project = projects.find(({ id }) => id === projectId) ?? notFound();
+  return { workspace: { slug, name: workspace.name }, project: { id: project.id, name: project.name } };
 }
