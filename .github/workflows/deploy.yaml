@@ -27,6 +27,11 @@ on:
 # 必要なジョブでのみ権限を付与する。
 permissions: {}
 
+# 公開の完了順はマージ順と異なるため、後着の古いリリースで待機中のものを取り消さない。
+concurrency:
+  group: artisync-production-deploy
+  queue: max
+
 jobs:
   # 本番デプロイ前にリリース情報の形式を検証する
   validate-release:
@@ -34,6 +39,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      is_current: ${{ steps.current.outputs.is_current }}
 
     # 入力値をシェルスクリプトに直接展開せず、
     # 環境変数を経由して渡すことでスクリプトインジェクションを防ぐ
@@ -51,8 +58,16 @@ jobs:
         shell: bash
         run: bash scripts/deploy/validate-release.sh
 
+      - name: Check current main commit
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/deploy/check-current-release.sh
+
   verify-images:
     needs: validate-release
+    if: needs.validate-release.outputs.is_current == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
