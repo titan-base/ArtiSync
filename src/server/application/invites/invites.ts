@@ -30,11 +30,16 @@ export function createInviteService({ repository, workspaces, cipher, access, no
     async create(userId: string, slug: string, { email, duration }: { email?: string; duration: InviteDuration }) {
       const { workspace } = await access.manageTeam(userId, slug);
       const token = randomBytes(32).toString("base64url");
-      const link = await repository.create(workspace.id, {
-        tokenHash: hashToken(token),
-        tokenEncrypted: await cipher.encrypt(token),
-        email: email?.toLowerCase() ?? null,
-        expiresAt: inviteExpiry(duration, now()),
+      const tokenEncrypted = await cipher.encrypt(token);
+      const link = await workspaces.exclusively(workspace.id, async () => {
+        // 外された人が、リンクの取り消しのあとに自分宛てのリンクを作って戻れないようにする。
+        await access.manageTeam(userId, slug);
+        return repository.create(workspace.id, {
+          tokenHash: hashToken(token),
+          tokenEncrypted,
+          email: email?.toLowerCase() ?? null,
+          expiresAt: inviteExpiry(duration, now()),
+        });
       });
       return { ...link, token };
     },

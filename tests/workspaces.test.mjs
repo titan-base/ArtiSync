@@ -353,6 +353,26 @@ test("a rejection waiting in line fails once the rejecter loses the right", asyn
   }
 });
 
+test("an invite waiting in line is not created once its creator loses the right", async () => {
+  for (const [change, kind] of [
+    [(team) => team.changeRole(actor("owner"), "slug", "admin", "member"), "forbidden"],
+    [(team) => team.removeMember(actor("owner"), "slug", "admin"), "not-found"],
+    [(team) => team.leave(actor("admin"), "slug"), "not-found"],
+  ]) {
+    const { service, team, links, repository } = setupInvites({ owner: "owner", admin: "admin" });
+    serialize(repository);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const blocker = repository.exclusively("workspace", () => gate);
+    const changed = change(team);
+    const created = rejects(service.create("admin", "slug", { email: "admin@example.com", duration: "never" }), kind);
+    await new Promise(setImmediate);
+    release();
+    await Promise.all([blocker, changed, created]);
+    assert.equal(links.length, 0);
+  }
+});
+
 test("opening an invite as a member keeps the current role", async () => {
   const { service, members } = setupInvites({ owner: "owner", guest: "observer" });
   const { token } = await service.create("owner", "slug", { email: guest.email, duration: "never" });
