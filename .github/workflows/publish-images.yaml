@@ -77,8 +77,10 @@ jobs:
 
   deploy:
     needs: publish
-    # 公開に使った GHCR への書き込み権限を引き継がない。
-    permissions: {}
+    # 検証スクリプトの取得と公開済みイメージの照合に必要な読み取り権限。
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/deploy.yaml
     with:
       app_digest: ${{ needs.publish.outputs.app_digest }}

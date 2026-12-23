@@ -24,8 +24,7 @@ on:
         required: true
         type: string
 
-# 現時点ではGitHub APIへのアクセスが不要なため、
-# GITHUB_TOKENに権限を付与しない
+# 必要なジョブでのみ権限を付与する。
 permissions: {}
 
 jobs:
@@ -33,6 +32,8 @@ jobs:
   validate-release:
     # GitHubが提供するUbuntu環境で実行する
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     # 入力値をシェルスクリプトに直接展開せず、
     # 環境変数を経由して渡すことでスクリプトインジェクションを防ぐ
@@ -42,32 +43,36 @@ jobs:
       RELEASE_SHA: ${{ inputs.release_sha }}
 
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - name: Validate release information
         shell: bash
-        run: |
-          # コマンドの失敗・未定義変数の参照・パイプ内の失敗を検出する
-          set -euo pipefail
+        run: bash scripts/deploy/validate-release.sh
 
-          # アプリケーションイメージのdigestを検証する
-          # sha256: に続く64桁の小文字16進数のみ許可する
-          if [[ ! "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Invalid application image digest"
-            exit 1
-          fi
+  verify-images:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-          # マイグレーションイメージのdigestを検証する
-          # sha256: に続く64桁の小文字16進数のみ許可する
-          if [[ ! "$MIGRATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Invalid migration image digest"
-            exit 1
-          fi
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-          # リリース対象のコミットSHAを検証する
-          # Gitの完全なコミットSHA（40桁の小文字16進数）のみ許可する
-          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Invalid release SHA"
-            exit 1
-          fi
-
-          # すべての入力値が正常な形式であることを確認
-          echo "Release information validated successfully."
+      - name: Verify release digests against GHCR
+        shell: bash
+        env:
+          IMAGE: ghcr.io/titan-base/artisync
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          APP_DIGEST: ${{ inputs.app_digest }}
+          MIGRATE_DIGEST: ${{ inputs.migrate_digest }}
+        run: bash scripts/deploy/verify-images.sh
