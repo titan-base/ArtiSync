@@ -1,8 +1,8 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { DocumentsScreen } from "@/features/documents/components/documents-screen";
 import { ProjectTabs } from "@/features/projects/components/project-tabs";
 import { documentService, projectService, workspaceService } from "@/server/bootstrap";
-import { orNotFound, requirePageUser } from "../../../../../_lib/page-access";
+import { orMissing, orNotFound, requirePageUser } from "../../../../../_lib/page-access";
 
 export const instant = false;
 
@@ -16,11 +16,14 @@ export default async function DocumentsPage({ params, searchParams }: {
     + (typeof document === "string" ? `?document=${encodeURIComponent(document)}` : "");
   const user = await requirePageUser(pathIn(projectId));
   const target = { userId: user.id, slug, projectId };
-  const { folders, entries } = await orNotFound(documentService.list(target));
-  if (typeof document === "string" && !entries.some(({ id }) => id === document)) {
+  // 元のプロジェクトが削除されていても、文書が移されていれば移動先を開く。
+  const listing = await orMissing(documentService.list(target), () => undefined);
+  if (typeof document === "string" && !listing?.entries.some(({ id }) => id === document)) {
     const moved = await orNotFound(documentService.findMovedProject(target, document));
     if (moved) redirect(pathIn(moved.id));
   }
+  if (!listing) notFound();
+  const { folders, entries } = listing;
   const [workspace, projects] = await orNotFound(Promise.all([
     workspaceService.get(user.id, slug), projectService.list(user.id, slug),
   ]));

@@ -10,10 +10,15 @@ export async function requirePageUser(path: string) {
 
 // 見つからないものや、見る権限のないものは 404 の画面にする。
 export async function orNotFound<T>(result: Promise<T>): Promise<T> {
+  return orMissing(result, notFound);
+}
+
+// 見つからないときに、404 の画面にする前にほかの場所を探せるよう、代わりの値を返す。
+export async function orMissing<T, U>(result: Promise<T>, missing: () => U): Promise<T | U> {
   try {
     return await result;
   } catch (error) {
-    if (error instanceof OperationError && error.kind === "not-found") notFound();
+    if (error instanceof OperationError && error.kind === "not-found") return missing();
     throw error;
   }
 }

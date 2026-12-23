@@ -26,10 +26,22 @@ function withoutEditor({ updatedBy, ...entry }: DocumentEntry & { updatedBy: str
 
 export function createDocumentService(repository: DocumentRepository, access: Pick<WorkspaceAccess, "view" | "edit">,
   projects: Pick<ProjectRepository, "find">) {
-  async function open({ userId, slug, projectId }: DocumentTarget, permission: "view" | "edit"): Promise<DocumentScope> {
+  // ワークスペースでの権限だけを確かめる。プロジェクトは削除されていることがある。
+  async function authorize({ userId, slug, projectId }: DocumentTarget, permission: "view" | "edit"): Promise<DocumentScope> {
     const { workspace } = await access[permission](userId, slug);
-    if (!(await projects.find(workspace.id, projectId))) throw new OperationError("not-found", "プロジェクトが見つかりません。");
     return { workspaceId: workspace.id, projectId, userId };
+  }
+  const projectExists = async (scope: DocumentScope) => Boolean(await projects.find(scope.workspaceId, scope.projectId));
+  const missingProject = () => new OperationError("not-found", "プロジェクトが見つかりません。");
+  async function open(target: DocumentTarget, permission: "view" | "edit") {
+    const scope = await authorize(target, permission);
+    if (!(await projectExists(scope))) throw missingProject();
+    return scope;
+  }
+  async function findMoved(scope: DocumentScope, id: string) {
+    // URL から渡された ID は UUID とは限らない。
+    if (![scope.projectId, id].every((value) => z.uuid().safeParse(value).success)) return undefined;
+    return repository.transaction(scope, (tx) => tx.findMovedProject(id));
   }
   const read = (target: DocumentTarget) => open(target, "view");
   const edit = (target: DocumentTarget) => open(target, "edit");
@@ -41,12 +53,8 @@ export function createDocumentService(repository: DocumentRepository, access: Pi
     listVersions: async (target: DocumentTarget, id: string, before?: number) => repository.listVersions(await read(target), id, before),
     getVersion: async (target: DocumentTarget, id: string, revision: number) => repository.getVersion(await read(target), id, revision),
     // 前に共有したリンクから開けるよう、別のプロジェクトへ移された文書の今の場所を返す。
-    async findMovedProject(target: DocumentTarget, id: string) {
-      const scope = await read(target);
-      // URL から渡された ID は UUID とは限らない。
-      if (!z.uuid().safeParse(id).success) return undefined;
-      return repository.transaction(scope, (tx) => tx.findMovedProject(id));
-    },
+    // 移したあとに元のプロジェクトが削除されていても探す。
+    findMovedProject: async (target: DocumentTarget, id: string) => findMoved(await authorize(target, "view"), id),
     createFolder: async (target: DocumentTarget, parentId: string | null, name: string) =>
       repository.createFolder(await edit(target), parentId, name),
     renameFolder: async (target: DocumentTarget, id: string, name: string) => repository.renameFolder(await edit(target), id, name),
@@ -66,7 +74,14 @@ export function createDocumentService(repository: DocumentRepository, access: Pi
 
     async save(target: DocumentTarget, id: string, revision: number, requestId: string, content: DocumentContent): Promise<SaveDocumentResult> {
       const fingerprint = createHash("sha256").update(JSON.stringify([revision, content.title, content.body])).digest("hex");
-      return repository.transaction(await edit(target), async (tx) => {
+      const scope = await authorize(target, "edit");
+      if (!(await projectExists(scope))) {
+        // 編集中に文書が移され、元のプロジェクトが削除されても、移動先へ保存できるようにする。
+        const project = await findMoved(scope, id);
+        if (!project) throw missingProject();
+        return { status: "moved", project };
+      }
+      return repository.transaction(scope, async (tx) => {
         const locked = await tx.lockDocument(id);
         if (!locked) {
           const project = await tx.findMovedProject(id);

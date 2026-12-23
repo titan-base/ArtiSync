@@ -485,12 +485,36 @@ test("anyone who can view the workspace can look up where a document moved", asy
   const documents = createDocumentService({
     transaction: async (scope, work) => work({ findMovedProject: async (id) => { asked.push([scope.projectId, id]); return project; } }),
   }, access, { find: async (_workspace, id) => ({ id, name: "Project" }) });
-  const target = { userId: "observer", slug: "slug", projectId: "project" };
+  const projectId = "5d0c3a52-6c5e-4a0e-9a53-0a4f4be0c7d1";
+  const target = { userId: "observer", slug: "slug", projectId };
   const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
   assert.deepEqual(await documents.findMovedProject(target, id), project);
   assert.equal(await documents.findMovedProject(target, "not-a-uuid"), undefined);
   await rejects(documents.findMovedProject({ ...target, userId: "stranger" }, id), "not-found");
-  assert.deepEqual(asked, [["project", id]]);
+  assert.equal(await documents.findMovedProject({ ...target, projectId: "not-a-uuid" }, id), undefined);
+  assert.deepEqual(asked, [[projectId, id]]);
+});
+
+test("a moved document is still found and saved after its old project is deleted", async () => {
+  const { access } = setup({ member: "member", observer: "observer" });
+  const project = { id: "other", name: "Other" };
+  const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
+  let moved = project;
+  const documents = createDocumentService({
+    transaction: async (_scope, work) => work({ findMovedProject: async () => moved }),
+  }, access, { find: async () => undefined });
+  const target = { userId: "member", slug: "slug", projectId: "5d0c3a52-6c5e-4a0e-9a53-0a4f4be0c7d1" };
+  const save = (userId) => documents.save({ ...target, userId }, id, 1, id, { title: "x", body: "" });
+  assert.deepEqual(await documents.findMovedProject({ ...target, userId: "observer" }, id), project);
+  assert.deepEqual(await save("member"), { status: "moved", project });
+  await rejects(save("observer"), "forbidden");
+  await rejects(save("stranger"), "not-found");
+  await rejects(documents.findMovedProject({ ...target, userId: "stranger" }, id), "not-found");
+  // 移されていない文書は、プロジェクトと一緒に削除されている。
+  moved = undefined;
+  assert.equal(await documents.findMovedProject(target, id), undefined);
+  await rejects(save("member"), "not-found");
+  await rejects(documents.list(target), "not-found");
 });
 
 test("image types come from the content and SVG is rejected", () => {
