@@ -74,3 +74,13 @@ jobs:
             echo "MIGRATE_IMAGE=$IMAGE-migrate@$MIGRATE_DIGEST"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: publish
+    # 公開に使った GHCR への書き込み権限を引き継がない。
+    permissions: {}
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      app_digest: ${{ needs.publish.outputs.app_digest }}
+      migrate_digest: ${{ needs.publish.outputs.migrate_digest }}
+      release_sha: ${{ needs.publish.outputs.release_sha }}
