@@ -34,7 +34,8 @@ const { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, selectTab, 
 const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
 const { DocumentRecovery } = await import("../src/features/documents/components/document-recovery.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
-const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
+const { SignOutDrafts } = await import("../src/features/auth/components/sign-out-drafts.tsx");
+const { discardDocumentDraftsAfterSignOut, discardStoredDraft, listDocumentDrafts, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
 const documentRequest = createDocumentRequest("/api/documents");
@@ -818,6 +819,34 @@ function mockDraftStorage(context) {
   }
   return { storage, values, window };
 }
+
+test("every remaining draft can be read and discarded before signing out", (context) => {
+  const { values } = mockDraftStorage(context);
+  const owner = "leaving";
+  const prefix = documentDraftStoragePrefix(owner);
+  const store = (suffix, body, changedAt, path) => writeDocumentDraft(prefix + suffix,
+    JSON.stringify({ draft: { title: `Title ${body}`, body, revision: 1 }, changedAt, path }));
+  store("old/one", "older", 1, "/w/gone/p/a/documents");
+  store("new/one", "newer", 2, "https://example.com/");
+  writeDocumentDraft(prefix + "broken/one", "{");
+  writeDocumentDraft(documentDraftStoragePrefix("someone") + "other/one", "{}");
+
+  const review = listDocumentDrafts(owner);
+  assert.deepEqual(review.drafts.map(({ body, path }) => [body, path]),
+    [["newer", undefined], ["older", "/w/gone/p/a/documents?document=old"]]);
+  assert.equal(review.unreadable, 1);
+  const html = renderToStaticMarkup(createElement(SignOutDrafts, { review, disabled: false, onChange() {}, onDiscardAll() {} }));
+  assert.match(html, /<pre[^>]*>newer<\/pre>.*<pre[^>]*>older<\/pre>/s);
+  assert.match(html, /内容を読めない下書きが 1 件/);
+  assert.equal(html.match(/文書を開く/g).length, 1);
+
+  // 確認したあとに別のタブで書き足された下書きは消さない。
+  store("new/one", "newest", 3);
+  assert.equal(discardStoredDraft(review.drafts[0]), false);
+  assert.equal(discardStoredDraft(review.drafts[1]), true);
+  assert.deepEqual(listDocumentDrafts(owner).drafts.map(({ body }) => body), ["newest"]);
+  assert.equal(values.size, 3);
+});
 
 test("sign-out discards memory drafts when localStorage access raises SecurityError", (context) => {
   const { storage } = mockDraftStorage(context);

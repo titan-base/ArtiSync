@@ -54,20 +54,38 @@ export function documentDraftKeys(ownerId: string, includeMemoryOnlyOnFailure = 
   ])];
 }
 
-// 最後に編集した下書きを開く URL。文書のあるプロジェクトのパスは、下書きと一緒に保存してある。
-export function latestDocumentDraftPath(ownerId: string, keys: readonly string[]) {
+// path は下書きを書いた文書を開く URL。分からないときは undefined。
+export type StoredDocumentDraft = { key: string; value: string; title: string; body: string; changedAt: number; path?: string };
+
+// このブラウザーに残っている下書きを、新しい順に返す。壊れていて内容を読めないものは件数だけを数える。
+export function listDocumentDrafts(ownerId: string) {
   const prefix = documentDraftStoragePrefix(ownerId);
-  const drafts = keys.flatMap((key) => {
-    const id = key.slice(prefix.length).split("/")[0];
+  const drafts: StoredDocumentDraft[] = [];
+  let unreadable = 0;
+  for (const key of documentDraftKeys(ownerId)) {
+    const value = readDocumentDraft(key);
+    if (value === null) continue;
     try {
-      const { changedAt, path } = JSON.parse(readDocumentDraft(key) ?? "{}");
-      return Number.isFinite(changedAt) && typeof path === "string" && path.startsWith("/w/") ? [{ id, changedAt, path }] : [];
+      const { draft, changedAt, path } = JSON.parse(value);
+      if (typeof draft?.title !== "string" || typeof draft?.body !== "string" || !Number.isFinite(changedAt)) throw new Error("Broken draft");
+      const id = key.slice(prefix.length).split("/")[0];
+      drafts.push({
+        key, value, title: draft.title, body: draft.body, changedAt,
+        path: typeof path === "string" && path.startsWith("/w/") ? `${path}?document=${encodeURIComponent(id)}` : undefined,
+      });
     } catch {
-      return [];
+      unreadable++;
     }
-  }).sort((a, b) => b.changedAt - a.changedAt);
-  const [latest] = drafts;
-  return latest && `${latest.path}?document=${encodeURIComponent(latest.id)}`;
+  }
+  return { drafts: drafts.sort((a, b) => b.changedAt - a.changedAt), unreadable };
+}
+
+// 確認した内容のままの下書きだけを消す。別のタブで書き換えられていたら、消さずに false を返す。
+export function discardStoredDraft({ key, value }: Pick<StoredDocumentDraft, "key" | "value">) {
+  const current = readDocumentDraft(key);
+  if (current !== null && current !== value) return false;
+  removeDocumentDraft(key);
+  return true;
 }
 
 export function documentDraftSignOutKey(ownerId: string) {

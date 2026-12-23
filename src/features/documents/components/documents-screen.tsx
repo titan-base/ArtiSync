@@ -173,7 +173,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
     if (leavesProject && movedIds.documents.some((item) => drafts[item] || savingIds.has(item))) {
       throw new Error("保存していない変更があります。自動保存が終わってから移動してください。");
     }
-    // 下書きは元のプロジェクトのパスを覚えているので、残したまま移すと「編集に戻る」で開けなくなる。
+    // 下書きは元のプロジェクトのパスを覚えているので、残したまま移すとログアウト前の確認から開けなくなる。
     if (leavesProject && hasStoredDocumentDraft(ownerId, movedIds.documents)) {
       throw new Error("復旧待ちか、別のタブで編集中の下書きがあります。画面を開き直して下書きを復旧または破棄してから移動してください。");
     }

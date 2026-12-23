@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
-import { discardDocumentDraftsAfterSignOut, documentDraftKeys, latestDocumentDraftPath, notifyDocumentSignOut } from "@/lib/document-draft-storage";
+import { discardDocumentDraftsAfterSignOut, listDocumentDrafts, notifyDocumentSignOut } from "@/lib/document-draft-storage";
+import { SignOutDrafts, type DraftReview } from "./sign-out-drafts";
 
 // 表示中はセッションを更新し、ログアウト操作を受け付ける。
 export function SignOutButton({ ownerId, label = "ログアウト", redirectTo = "/login" }: {
@@ -14,20 +14,20 @@ export function SignOutButton({ ownerId, label = "ログアウト", redirectTo =
   authClient.useSession();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [returnPath, setReturnPath] = useState<string>();
+  const [review, setReview] = useState<DraftReview>();
   const [signedOut, setSignedOut] = useState(false);
 
-  function requestSignOut() {
+  // 残っている下書きを読み直す。確かめられないときは、残っているかもしれないと伝える。
+  function reviewDrafts() {
+    let next: DraftReview;
     try {
-      const keys = documentDraftKeys(ownerId);
-      if (!keys.length) {
-        void signOut();
-        return;
-      }
-      setReturnPath(latestDocumentDraftPath(ownerId, keys) ?? "/");
+      next = listDocumentDrafts(ownerId);
     } catch {
-      setReturnPath("/");
+      next = { drafts: [], unreadable: 0, unavailable: true };
     }
+    const found = next.unavailable || next.drafts.length > 0 || next.unreadable > 0;
+    setReview(found ? next : undefined);
+    return found;
   }
 
   async function signOut(discard = false) {
@@ -65,18 +65,12 @@ export function SignOutButton({ ownerId, label = "ログアウト", redirectTo =
         type="button"
         className="cursor-pointer rounded-md border px-4 py-2 font-medium disabled:cursor-default disabled:opacity-60"
         disabled={isSigningOut}
-        onClick={requestSignOut}
+        onClick={() => { if (!reviewDrafts()) void signOut(); }}
       >
         {isSigningOut ? "ログアウト中…" : label}
       </button>
-      {returnPath && !signedOut && (
-        <section aria-label="ログアウト前の下書き確認" className="mt-3 grid gap-2 rounded-md border p-3 text-sm">
-          <p>このブラウザーに未保存の下書きがあります。</p>
-          <Link href={returnPath} className="underline">編集に戻る</Link>
-          <button type="button" disabled={isSigningOut} onClick={() => void signOut(true)} className="text-left text-rose-700">
-            下書きを破棄してログアウト
-          </button>
-        </section>
+      {review && !signedOut && (
+        <SignOutDrafts review={review} disabled={isSigningOut} onChange={reviewDrafts} onDiscardAll={() => void signOut(true)} />
       )}
       {errorMessage && <p role="alert">{errorMessage}</p>}
       {signedOut && <a href={redirectTo} className="underline">ログイン画面へ</a>}

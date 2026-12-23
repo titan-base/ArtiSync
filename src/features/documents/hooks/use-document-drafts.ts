@@ -329,7 +329,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
         if (!project || relocations === maxRelocations) throw failure;
         locations.current.set(id, locate(project.id));
         setMoves((previous) => ({ ...previous, [id]: { title: attempt.title, project } }));
-        // 「編集に戻る」で移動先を開けるよう、下書きが覚えているパスも書き換える。
+        // ログアウト前の確認から移動先を開けるよう、下書きが覚えているパスも書き換える。
         try {
           writeDraft(id, knownDrafts.current[id] ?? draft);
         } catch {
