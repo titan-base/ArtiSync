@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
+
+// Activity は画面を隠すとき、state と ref を残して effect だけを片付ける。その動きを DOM なしで再現する。
+const reactFixture = "data:text/javascript," + encodeURIComponent(`
+  let slots, index, effects, dirty;
+  const slot = (create) => slots[index] ? slots[index++] : (slots[index++] = create());
+  const changed = (a, b) => !a || !b || a.some((value, i) => !Object.is(value, b[i]));
+  export function useState(initial) {
+    const own = slot(() => {
+      const created = { value: typeof initial === "function" ? initial() : initial };
+      created.set = (next) => {
+        const value = typeof next === "function" ? next(created.value) : next;
+        if (!Object.is(value, created.value)) { created.value = value; dirty(); }
+      };
+      return created;
+    });
+    return [own.value, own.set];
+  }
+  export const useRef = (current) => slot(() => ({ current }));
+  export function useCallback(callback, deps) {
+    const own = slot(() => ({}));
+    if (changed(own.deps, deps)) Object.assign(own, { deps, callback });
+    return own.callback;
+  }
+  export function useEffectEvent(callback) {
+    const own = slot(() => { const created = { call: (...args) => created.callback(...args) }; return created; });
+    own.callback = callback;
+    return own.call;
+  }
+  export function useEffect(run, deps) {
+    const own = slot(() => ({}));
+    if (changed(own.deps, deps)) own.stale = true;
+    Object.assign(own, { run, deps });
+    effects.push(own);
+  }
+  export const useLayoutEffect = useEffect;
+  export function mount(hook) {
+    const own = [];
+    let visible = true, current, mounted = [];
+    const render = () => {
+      let again;
+      do {
+        again = false; slots = own; index = 0; effects = []; dirty = () => { again = true; };
+        current = hook();
+        mounted = effects;
+        if (visible) {
+          const stale = mounted.filter((effect) => effect.stale || !effect.active);
+          for (const effect of stale) effect.cleanup?.();
+          for (const effect of stale) { effect.cleanup = effect.run(); effect.active = true; effect.stale = false; }
+        }
+      } while (again);
+      dirty = () => queueMicrotask(render);
+    };
+    render();
+    return {
+      get current() { return current; },
+      render,
+      hide() {
+        visible = false;
+        for (const effect of mounted) { effect.cleanup?.(); effect.cleanup = undefined; effect.active = false; }
+      },
+      show() { visible = true; render(); },
+    };
+  }
+`);
+const authFixture = "data:text/javascript," + encodeURIComponent(
+  `export const authClient = { useSession: () => ({ isPending: false, error: null, data: { user: { id: "user" } } }) };`);
+
+const hookUrl = (name) => new URL(`../src/features/documents/hooks/${name}.ts`, import.meta.url).href;
+const isolated = new Map(["use-document-drafts", "use-document-list-sync"].map((name) => [hookUrl(name) + "#leave", hookUrl(name)]));
+const loader = registerTypeScriptHooks();
+const mock = registerHooks({
+  resolve(specifier, context, next) {
+    if (isolated.has(context.parentURL) && specifier === "react") return { url: reactFixture, shortCircuit: true };
+    if (isolated.has(context.parentURL) && specifier === "@/lib/auth-client") return { url: authFixture, shortCircuit: true };
+    return next(specifier, context);
+  },
+  load(url, context, next) { return next(isolated.get(url) ?? url, context); },
+});
+const { mount } = await import(reactFixture);
+const { useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
+const { useDocumentListSync } = await import(hookUrl("use-document-list-sync") + "#leave");
+mock.deregister();
+loader.deregister();
+
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+// 後片付けは登録した順に動くので、画面を閉じる処理を先に登録してから使う。
+function browser(context) {
+  const values = new Map();
+  const storage = {
+    get length() { return values.size; },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: (key) => { values.delete(key); },
+  };
+  const window = Object.assign(new EventTarget(), {
+    setTimeout: (...args) => setTimeout(...args), clearTimeout: (handle) => clearTimeout(handle),
+  });
+  for (const [name, value] of Object.entries({ window, localStorage: storage })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    context.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+  }
+  return values;
+}
+
+async function mountDrafts(context, request) {
+  let screen;
+  context.after(() => screen?.hide());
+  const stored = browser(context);
+  const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
+  const entries = [entry];
+  const update = () => {};
+  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", undefined, update, entries));
+  await settle();
+  return { screen, stored, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
+}
+
+const saved = (options, revision) => ({ status: 200, data: { id: "a", ...JSON.parse(options.body), revision } });
+
+test("leaving the screen saves an edit that was waiting for autosave", async (context) => {
+  const request = context.mock.fn(async (path, options) => saved(options, 2));
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("new");
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(stored.size, 1);
+  screen.hide();
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(JSON.parse(request.mock.calls[0].arguments[1].body).body, "new");
+  assert.equal(stored.size, 0);
+  screen.show();
+  await settle();
+  assert.deepEqual(screen.current.drafts, {});
+});
+
+test("leaving during a save also saves what was typed meanwhile", async (context) => {
+  const replies = [];
+  const request = context.mock.fn((path, options) => new Promise((resolve) => {
+    replies.push(() => resolve(saved(options, replies.length + 1)));
+  }));
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("first");
+  void screen.current.save("a");
+  await settle();
+  await edit("second");
+  screen.hide();
+  replies[0]();
+  await settle();
+  assert.equal(request.mock.callCount(), 2);
+  const last = JSON.parse(request.mock.calls[1].arguments[1].body);
+  assert.deepEqual([last.body, last.baseRevision], ["second", 2]);
+  replies[1]();
+  await settle();
+  assert.equal(request.mock.callCount(), 2);
+  assert.equal(stored.size, 0);
+});
+
+test("a failed save on leaving keeps the draft on this device", async (context) => {
+  const { screen, stored, edit } = await mountDrafts(context, async () => { throw new Error("offline"); });
+  await edit("new");
+  screen.hide();
+  await settle();
+  assert.equal(stored.size, 1);
+  screen.show();
+  await settle();
+  assert.equal(screen.current.drafts.a.body, "new");
+});

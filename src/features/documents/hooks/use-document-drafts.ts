@@ -77,6 +77,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   const attempts = useRef(new Map<string, SaveAttempt>());
   const timers = useRef(new Map<string, { draft: Draft; handle: number }>());
   const [conflicts, setConflicts] = useState<Record<string, DocumentEntry>>({});
+  const left = useRef(false);
   const hasDrafts = Object.keys(drafts).length > 0;
 
   useEffect(() => {
@@ -259,8 +260,18 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     discard(entry.id);
   }
 
-  async function save(id: string) {
-    const draft = drafts[id];
+  // 画面を離れたあとは下書きを片付ける effect が動かないため、保存できた分をここで消す。
+  function forgetSavedDraft(id: string) {
+    try {
+      for (const record of [recoveryRecords.current.get(id), acceptedRecords.current.get(id)]) {
+        if (record && readDocumentDraft(record.key) === record.value) removeDocumentDraft(record.key);
+      }
+    } catch {
+      setRecoveryError(true);
+    }
+  }
+
+  async function save(id: string, draft: Draft | undefined = drafts[id]) {
     if (signedOut.current || deletingId === id || !draft || inFlight.current.has(id) || conflicts[id]) return;
     const title = draft.title.trim();
     const previousAttempt = attempts.current.get(id);
@@ -282,6 +293,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     } catch {
       setRecoveryError(true);
     }
+    let savedRevision: number | undefined;
     inFlight.current.add(id);
     setSavingIds(new Set(inFlight.current));
     setErrors((previous) => ({ ...previous, [id]: "" }));
@@ -296,6 +308,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
         return;
       }
 
+      savedRevision = saved.revision;
       setDrafts((previous) => {
         const current = previous[id];
         if (!current) return previous;
@@ -325,6 +338,14 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     } finally {
       inFlight.current.delete(id);
       setSavingIds(new Set(inFlight.current));
+    }
+    if (savedRevision === undefined || !left.current) return;
+    // 保存の途中で画面を離れた場合、その間の編集を保存するタイマーはもう動かない。
+    const latest = knownDrafts.current[id];
+    if (latest && (latest.title.trim() !== attempt.title || latest.body !== attempt.body)) {
+      await save(id, { ...latest, revision: savedRevision });
+    } else {
+      forgetSavedDraft(id);
     }
   }
 
@@ -358,9 +379,16 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
 
   useEffect(() => {
     const scheduled = timers.current;
+    left.current = false;
     return () => {
-      for (const { handle } of scheduled.values()) window.clearTimeout(handle);
+      left.current = true;
+      // 自動保存を待っている編集は、画面を離れるときにすぐ保存する。
+      const waiting = [...scheduled];
       scheduled.clear();
+      for (const [id, { handle }] of waiting) {
+        window.clearTimeout(handle);
+        void autosave(id);
+      }
     };
   }, []);
 
