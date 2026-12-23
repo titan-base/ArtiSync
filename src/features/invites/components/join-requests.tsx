@@ -6,7 +6,7 @@ import { dangerButton, panel, primaryButton, textInput } from "@/components/ui/s
 import { requestApi, workspaceApiPath } from "@/lib/api";
 import { useAction } from "@/lib/use-action";
 
-export type JoinRequestItem = { id: string; name: string; email: string };
+export type JoinRequestItem = { id: string; name: string; email: string; emailVerified: boolean };
 
 export function JoinRequests({ slug, requests, roles }: {
   slug: string;
@@ -36,6 +36,8 @@ export function JoinRequests({ slug, requests, roles }: {
               <div className="min-w-40 grow">
                 <p className="break-all font-medium">{request.name}</p>
                 <p className="break-all text-xs text-slate-500">{request.email}</p>
+                {/* 他人のアドレスを名乗っているかもしれないので、承認する人に知らせる。 */}
+                {!request.emailVerified && <p className="text-xs font-medium text-amber-800">メールアドレス未確認。本人か確かめてから承認してください。</p>}
               </div>
               <select aria-label={`${request.name}を迎えるロール`} value={role} disabled={pending} className={textInput}
                 onChange={(event) => setSelected((previous) => ({ ...previous, [request.id]: event.target.value }))}>

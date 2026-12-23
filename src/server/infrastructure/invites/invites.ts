@@ -48,7 +48,8 @@ export const invites: InviteRepository = {
 
   async listRequests(workspaceId) {
     return db.select({
-      id: joinRequests.id, userId: joinRequests.userId, name: user.name, email: user.email, createdAt: joinRequests.createdAt,
+      id: joinRequests.id, userId: joinRequests.userId, name: user.name, email: user.email, emailVerified: user.emailVerified,
+      createdAt: joinRequests.createdAt,
     }).from(joinRequests).innerJoin(user, eq(user.id, joinRequests.userId))
       .where(eq(joinRequests.workspaceId, workspaceId)).orderBy(asc(joinRequests.createdAt));
   },

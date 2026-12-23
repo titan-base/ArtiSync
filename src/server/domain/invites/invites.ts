@@ -12,7 +12,7 @@ export type InviteLink = {
   revokedAt: Date | null;
   createdAt: Date;
 };
-export type JoinRequest = { id: string; userId: string; name: string; email: string; createdAt: Date };
+export type JoinRequest = { id: string; userId: string; name: string; email: string; emailVerified: boolean; createdAt: Date };
 export type InviteUser = { id: string; email: string; emailVerified: boolean };
 
 export function inviteExpiry(duration: InviteDuration, now: Date) {

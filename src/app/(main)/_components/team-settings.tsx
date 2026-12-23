@@ -20,7 +20,7 @@ export async function TeamSettings({ userId, slug }: { userId: string; slug: str
     <div key={slug} className="grid gap-4">
       {manager && <TeamInfo key={team.name} slug={slug} name={team.name} iconId={team.iconId} />}
       {manager && <JoinRequests slug={slug} roles={assignableRoles(team.role).map((role) => ({ value: role, label: roleLabels[role] }))}
-        requests={requests.map(({ id, name, email }) => ({ id, name, email }))} />}
+        requests={requests.map(({ id, name, email, emailVerified }) => ({ id, name, email, emailVerified }))} />}
       <MemberList slug={slug} role={team.role} memberId={team.memberId}
         members={members.map(({ id, name, email, role }) => ({ id, name, email, role }))} />
       {manager && <InviteLinks slug={slug} links={links.map(({ id, email, expiresAt, active }) => ({ id, email, expiresAt, active }))} />}
