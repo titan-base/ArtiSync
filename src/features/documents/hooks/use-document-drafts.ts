@@ -45,7 +45,8 @@ async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttem
   }
 }
 
-export function useDocumentDrafts(request: DocumentRequest, ownerId: string, path: string, documentKey: string, deletingId: string | undefined,
+// lockedIds は削除や移動の途中の文書。終わるまで編集も保存も受け付けない。
+export function useDocumentDrafts(request: DocumentRequest, ownerId: string, path: string, documentKey: string, lockedIds: ReadonlySet<string>,
   updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[]) {
   const session = authClient.useSession();
   const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
@@ -208,7 +209,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   }, [hasDrafts]);
 
   function recover(id: string, record: RecoveryRecord, expectedRevision: number) {
-    if (deletingId === id || drafts[id] || inFlight.current.has(id)) return;
+    if (lockedIds.has(id) || drafts[id] || inFlight.current.has(id)) return;
     try {
       if (readDocumentDraft(record.key) !== record.value) {
         setErrors((previous) => ({ ...previous, [id]: "この下書きは別のタブで更新されました。画面を開き直してください。" }));
@@ -225,7 +226,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   }
 
   function change(entry: DocumentEntry, content: DocumentContent) {
-    if (deletingId === entry.id || signedOut.current) return;
+    if (lockedIds.has(entry.id) || signedOut.current) return;
     const mustResolveSave = inFlight.current.has(entry.id) || attempts.current.has(entry.id) || Boolean(conflicts[entry.id]);
     setDrafts((previous) => {
       const next = { ...previous };
@@ -272,7 +273,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   }
 
   async function save(id: string, draft: Draft | undefined = drafts[id]) {
-    if (signedOut.current || deletingId === id || !draft || inFlight.current.has(id) || conflicts[id]) return;
+    if (signedOut.current || lockedIds.has(id) || !draft || inFlight.current.has(id) || conflicts[id]) return;
     const title = draft.title.trim();
     const previousAttempt = attempts.current.get(id);
     if (!previousAttempt && (title.includes("\u0000") || draft.body.includes("\u0000"))) {
@@ -353,19 +354,19 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   useEffect(() => {
     const scheduled = timers.current;
     for (const [id, timer] of scheduled) {
-      if (timer.draft === drafts[id] && deletingId !== id && !savingIds.has(id) && !errors[id] && !conflicts[id]) continue;
+      if (timer.draft === drafts[id] && !lockedIds.has(id) && !savingIds.has(id) && !errors[id] && !conflicts[id]) continue;
       window.clearTimeout(timer.handle);
       scheduled.delete(id);
     }
     for (const [id, draft] of Object.entries(drafts)) {
-      if (deletingId === id || scheduled.has(id) || savingIds.has(id) || errors[id] || conflicts[id]) continue;
+      if (lockedIds.has(id) || scheduled.has(id) || savingIds.has(id) || errors[id] || conflicts[id]) continue;
       const handle = window.setTimeout(() => {
         scheduled.delete(id);
         void autosave(id);
       }, 1000);
       scheduled.set(id, { draft, handle });
     }
-  }, [drafts, deletingId, savingIds, errors, conflicts]);
+  }, [drafts, lockedIds, savingIds, errors, conflicts]);
 
   useEffect(() => {
     const retryOnReconnect = () => setErrors((previous) => {

@@ -109,16 +109,17 @@ function browser(context) {
   return values;
 }
 
-async function mountDrafts(context, request) {
+async function mountDrafts(context, request, locked = new Set()) {
   let screen;
   context.after(() => screen?.hide());
   const stored = browser(context);
   const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
   const entries = [entry];
+  const state = { locked };
   const update = () => {};
-  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", undefined, update, entries));
+  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", state.locked, update, entries));
   await settle();
-  return { screen, stored, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
+  return { screen, stored, state, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
 }
 
 const saved = (options, revision) => ({ status: 200, data: { id: "a", ...JSON.parse(options.body), revision } });
@@ -169,5 +170,16 @@ test("a failed save on leaving keeps the draft on this device", async (context) 
   assert.equal(stored.size, 1);
   screen.show();
   await settle();
+  assert.equal(screen.current.drafts.a.body, "new");
+});
+
+test("a locked document accepts neither edits nor saves until it is unlocked", async (context) => {
+  const request = context.mock.fn(async (path, options) => saved(options, 2));
+  const { screen, state, edit } = await mountDrafts(context, request, new Set(["a"]));
+  await edit("new");
+  assert.deepEqual(screen.current.drafts, {});
+  state.locked = new Set();
+  screen.render();
+  await edit("new");
   assert.equal(screen.current.drafts.a.body, "new");
 });

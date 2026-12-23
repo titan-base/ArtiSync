@@ -67,6 +67,9 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   const [bodySearching, setBodySearching] = useState(false);
   const [openForm, setOpenForm] = useState<{ kind: keyof typeof formLabels; location: string; pane: Pane; target?: DocumentFolder }>();
   const [deletingId, setDeletingId] = useState<string>();
+  // 別のプロジェクトへ移している途中の文書。
+  const [movingIds, setMovingIds] = useState<ReadonlySet<string>>(new Set());
+  const lockedIds = useMemo(() => new Set(deletingId ? [...movingIds, deletingId] : movingIds), [deletingId, movingIds]);
   const [actionError, setActionError] = useState("");
   const [renameRequest, setRenameRequest] = useState<{ pane: Pane; id: string; version: number }>();
   const [activePane, setActivePane] = useState<Pane>("left");
@@ -166,15 +169,17 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   async function place(kind: PlacementTarget["kind"], id: string, placement: DocumentPlacement) {
     if (moving.current) throw new Error("別の移動が処理中です。");
     const movedIds = movedDocuments(kind, id);
-    if (placement.projectId && placement.projectId !== project.id && movedIds.documents.some((item) => drafts[item] || savingIds.has(item))) {
+    const leavesProject = Boolean(placement.projectId && placement.projectId !== project.id);
+    if (leavesProject && movedIds.documents.some((item) => drafts[item] || savingIds.has(item))) {
       throw new Error("保存していない変更があります。自動保存が終わってから移動してください。");
     }
     moving.current = true;
+    if (leavesProject) setMovingIds(new Set(movedIds.documents));
     setActionError("");
     try {
       const { data, status } = await requestDocuments(`/placement/${kind}/${id}`, { method: "PATCH", body: JSON.stringify(placement) });
       if (status === 409) throw new Error(data.error);
-      if (placement.projectId && placement.projectId !== project.id) {
+      if (leavesProject) {
         removeMoved(movedIds);
         return;
       }
@@ -192,11 +197,12 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
       }
     } finally {
       moving.current = false;
+      if (leavesProject) setMovingIds(new Set());
     }
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, deletingId, updateEntry, entries);
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, lockedIds, updateEntry, entries);
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const projectPanel = sideView === "tags" || sideView === "properties";
   const needsWorkspaceBodies = bodySearching || (sideOpen !== false && (sideView === "backlinks" || projectPanel) && Boolean(sideEntry));
@@ -306,7 +312,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
       reading={panes[pane].readingIds.includes(target.id)}
       onReadingChange={(reading) => updateTabs(pane, (tabs) => setReading(tabs, target.id, reading))}
       syncError={needsDocumentBody(target) && openLoad.error && <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />}
-      readOnly={readOnly} saving={savingIds.has(target.id)} deleting={deletingId === target.id}
+      readOnly={readOnly} saving={savingIds.has(target.id)} deleting={deletingId === target.id} moving={movingIds.has(target.id)}
       recovery={!readOnly && !drafts[target.id] && recoveryOptions[target.id]?.length ? (
         <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
           onRecover={(record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
@@ -379,7 +385,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   }
 
   async function deleteDocument(target: DocumentSummary) {
-    if (deletingId || savingIds.has(target.id)) return;
+    if (deletingId || movingIds.has(target.id) || savingIds.has(target.id)) return;
     if (!window.confirm(`「${target.title}」を削除済み文書へ移しますか？\n他のタブを含め、このブラウザーに保存された下書きも削除します。文書を復元しても下書きは戻りません。`)) return;
     setDeletingId(target.id);
     setActionError("");
@@ -496,14 +502,14 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
               {sideView === "outgoing" && sideBody !== undefined && <DocumentOutgoingLinks key={sideEntry.id}
                 id={sideEntry.id} body={sideBody} entries={embedDocuments}
                 onOpen={(target) => openWiki(target, { ...sideEntry, body: sideBody }, sidePane)}
-                onChange={readOnly || deletingId === sideEntry.id ? undefined : (body) => {
+                onChange={readOnly || lockedIds.has(sideEntry.id) ? undefined : (body) => {
                   if (savedSideEntry) change(savedSideEntry, { title: sideTitle, body });
                 }} />}
               {(sideView === "tags" || sideView === "properties") && <DocumentProjectMetadata key={sideView} mode={sideView}
                 onSelectDocument={activePane === "right" && rightEntry ? (item) => selectRight(item.id) : undefined}
                 entries={embedDocuments} />}
               {sideView === "fileProperties" && sideBody !== undefined && <MarkdownProperties key={sideEntry.id}
-                source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={readOnly || deletingId === sideEntry.id ? undefined : (source) => {
+                source={markdownFrontMatter(sideBody)?.[1] ?? ""} onChange={readOnly || lockedIds.has(sideEntry.id) ? undefined : (source) => {
                   if (!savedSideEntry) return;
                   const metadata = markdownFrontMatter(sideBody);
                   const block = source ? `---\n${source}\n---` : "---\n---";

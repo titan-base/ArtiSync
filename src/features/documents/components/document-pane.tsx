@@ -12,7 +12,7 @@ export function DocumentSyncError({ error, retry }: { error: string; retry: () =
   </p>;
 }
 
-export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncError, draft, conflict, error, saving, deleting, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
+export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncError, draft, conflict, error, saving, deleting, moving, recovery, renameRequest, onRenameConsumed, anchor, onAnchorConsumed, replacement, embedDocuments, headingJump, onHeadingJumpConsumed, onRename, onOpenWiki, onChange, onResume, onAcceptRemote, onSave, onDelete, onClose }: {
   entry: DocumentEntry;
   draft?: DocumentContent;
   conflict?: DocumentEntry;
@@ -21,6 +21,7 @@ export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncEr
   readOnly?: boolean;
   saving: boolean;
   deleting: boolean;
+  moving: boolean;
   recovery?: ReactNode;
   reading: boolean;
   onReadingChange: (reading: boolean) => void;
@@ -48,14 +49,14 @@ export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncEr
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <span title={content.title} className="mr-auto min-w-0 truncate text-sm font-semibold text-slate-800">{content.title}</span>
         <DocumentActions id={entry.id} title={content.title} dirty={Boolean(draft)} saving={saving}
-          blocked={Boolean(conflict)} deleting={deleting} saveFailed={Boolean(draft && error)} onSave={onSave} onDelete={onDelete}
+          blocked={Boolean(conflict)} deleting={deleting} moving={moving} saveFailed={Boolean(draft && error)} onSave={onSave} onDelete={onDelete}
           reading={isReading} readOnly={readOnly}
           onReading={() => onReadingChange(!isReading)}
           onRename={() => { onReadingChange(false); onRename(); }} />
         {onClose && <button type="button" onClick={onClose} className="rounded-lg px-2 py-2 text-sm text-violet-700 hover:bg-violet-100">右ペインを閉じる</button>}
       </header>
       {syncError}
-      <div inert={deleting} className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-24">
+      <div inert={deleting || moving} className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-24">
         {recovery}
         {error && <p role="alert" className="px-4 py-3 text-sm text-rose-700">{error}</p>}
         {conflict && (
