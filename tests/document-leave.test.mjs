@@ -220,6 +220,86 @@ test("a draft discarded on the sign-out review is neither shown nor saved after 
   assert.equal(JSON.parse(request.mock.calls[1].arguments[1].body).body, "newer");
 });
 
+// 別のタブで下書きを破棄する。notify を false にすると、storage イベントが届く前の状態になる。
+function discardInAnotherTab(stored, body, notify = true) {
+  const [key] = [...stored].find(([, value]) => JSON.parse(value).draft.body === body);
+  discardOnSignOutReview(body);
+  if (notify) window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue: null }));
+}
+
+test("a draft waiting for the connection is dropped once another tab discards it", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let online = false;
+  const request = context.mock.fn(async (path, options) => {
+    if (!online) { navigator.onLine = false; throw new TypeError("offline"); }
+    return saved(options, 2);
+  });
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("discarded");
+  context.mock.timers.tick(1000);
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  discardInAnotherTab(stored, "discarded");
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  online = navigator.onLine = true;
+  window.dispatchEvent(new Event("online"));
+  await settle();
+  context.mock.timers.tick(5000);
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(stored.size, 0);
+  // 破棄したあとの新しい編集は、これまでどおり保存する。
+  await edit("newer");
+  context.mock.timers.tick(1000);
+  await settle();
+  assert.equal(JSON.parse(request.mock.calls[1].arguments[1].body).body, "newer");
+});
+
+test("a draft discarded in another tab is not autosaved even before the notice arrives", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const request = context.mock.fn(async (path, options) => saved(options, 2));
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("discarded");
+  discardInAnotherTab(stored, "discarded", false);
+  context.mock.timers.tick(1000);
+  await settle();
+  assert.equal(request.mock.callCount(), 0);
+  assert.deepEqual(screen.current.drafts, {});
+  assert.equal(stored.size, 0);
+});
+
+test("changes to other drafts in another tab keep the draft being edited", async (context) => {
+  const { screen, stored, edit } = await mountDrafts(context, async (path, options) => saved(options, 2));
+  await edit("mine");
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: "artisync:document-draft:user:a/other-tab", newValue: null }));
+  await settle();
+  assert.equal(screen.current.drafts.a.body, "mine");
+  assert.equal(stored.size, 1);
+});
+
+test("a save under way is neither retried nor sent on once another tab discards its draft", async (context) => {
+  for (const failure of [new TypeError("interrupted"), new DocumentRequestError(404, "moved", { id: "b", name: "B" })]) {
+    await context.test(failure.message, async (context) => {
+      let reject;
+      const request = context.mock.fn(() => new Promise((_, fail) => { reject = () => fail(failure); }));
+      const { screen, stored, edit } = await mountDrafts(context, request);
+      await edit("discarded");
+      void screen.current.save("a");
+      await settle();
+      discardInAnotherTab(stored, "discarded");
+      await settle();
+      // 応答を待つ間に書き始めた編集は残す。
+      await edit("newer");
+      reject();
+      await settle();
+      assert.equal(request.mock.callCount(), 1);
+      assert.equal(screen.current.drafts.a.body, "newer");
+      assert.deepEqual([...stored.values()].map((value) => JSON.parse(value).draft.body), ["newer"]);
+    });
+  }
+});
+
 test("a draft rejected by the server is not written back after being discarded", async (context) => {
   const { screen, stored, edit } = await mountDrafts(context, async () => { throw new DocumentRequestError(400, "rejected"); });
   await edit("discarded");

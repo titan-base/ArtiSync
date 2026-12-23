@@ -80,7 +80,8 @@ export function restoreDocumentDraft(record: RecoveryRecord, savedRevision: numb
   return { draft, attempt };
 }
 
-async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttempt) {
+// isDiscarded は、応答を待つ間に下書きが破棄されたかを返す。破棄されていたら送り直さない。
+async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttempt, isDiscarded: () => boolean) {
   const send = () => request(`/${id}`, {
     method: "PUT", body: JSON.stringify(attempt), signal: AbortSignal.timeout(15_000),
   });
@@ -88,7 +89,7 @@ async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttem
     return await send();
   } catch (failure) {
     const interrupted = failure instanceof TypeError || failure instanceof DOMException && failure.name === "TimeoutError";
-    if (!interrupted || !navigator.onLine) throw failure;
+    if (!interrupted || !navigator.onLine || isDiscarded()) throw failure;
     return send();
   }
 }
@@ -215,8 +216,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     }
   }, []);
 
-  // 画面を離れている間に、ログアウト前の確認などで破棄された下書きは、この画面からも消して保存させない。
-  const dropDiscardedDrafts = useEffectEvent(() => {
+  // 別のタブや、画面を離れている間のログアウト前の確認などで破棄された下書きは、この画面からも消して保存させない。
+  function dropDiscardedDrafts() {
     for (const id of Object.keys(drafts)) {
       const record = recoveryRecords.current.get(id);
       if (!record || !isRemovedRecord(record)) continue;
@@ -230,9 +231,15 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       });
       discard(id);
     }
-  });
+  }
+  const syncDiscardedDrafts = useEffectEvent(dropDiscardedDrafts);
   // 下の effect が下書きを書き直すと破棄されたことが分からなくなるため、先に確かめる。
-  useLayoutEffect(() => { dropDiscardedDrafts(); }, []);
+  useLayoutEffect(() => {
+    syncDiscardedDrafts();
+    const onStorage = () => syncDiscardedDrafts();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useLayoutEffect(() => {
     if (!ready) return;
@@ -338,20 +345,22 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     }
   }
 
-  // 画面を離れたあとに下書きが破棄されたか。破棄されていたら、続きの保存を送らない。
-  function isDiscardedAfterLeaving(id: string) {
+  // 保存を始めたあとに下書きが破棄されたか。破棄されていたら、続きの保存を送らない。
+  function isDiscarded(id: string) {
     const record = recoveryRecords.current.get(id);
-    return left.current && record !== undefined && isRemovedRecord(record);
+    return !record || isRemovedRecord(record);
   }
 
   // 編集中に別のプロジェクトへ移された文書は、移動先へ同じ保存要求を送り直す。
   async function saveWhereMoved(id: string, draft: Draft, attempt: SaveAttempt) {
+    // 破棄したあとに書き始めた編集があっても、破棄した内容は送り直さない。
+    const isAbandoned = () => attempts.current.get(id) !== attempt || isDiscarded(id);
     for (let relocations = 0; ; relocations++) {
       try {
-        return await sendSave(locations.current.get(id)?.request ?? request, id, attempt);
+        return await sendSave(locations.current.get(id)?.request ?? request, id, attempt, isAbandoned);
       } catch (failure) {
         const project = failure instanceof DocumentRequestError ? failure.movedTo : undefined;
-        if (!project || relocations === maxRelocations || isDiscardedAfterLeaving(id)) throw failure;
+        if (!project || relocations === maxRelocations || isAbandoned()) throw failure;
         locations.current.set(id, locate(project.id));
         setMoves((previous) => ({ ...previous, [id]: { title: attempt.title, project } }));
         // ログアウト前の確認から移動先を開けるよう、下書きが覚えているパスも書き換える。
@@ -366,6 +375,12 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
 
   async function save(id: string, draft: Draft | undefined = drafts[id]) {
     if (signedOut.current || lockedIds.has(id) || !draft || inFlight.current.has(id) || conflicts[id]) return;
+    // 別のタブでの破棄の知らせが届く前に、自動保存の時間が来ることがある。
+    const stored = recoveryRecords.current.get(id);
+    if (stored && isRemovedRecord(stored)) {
+      dropDiscardedDrafts();
+      return;
+    }
     const title = draft.title.trim();
     const previousAttempt = attempts.current.get(id);
     if (!previousAttempt && (title.includes("\u0000") || draft.body.includes("\u0000"))) {
@@ -434,7 +449,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       inFlight.current.delete(id);
       setSavingIds(new Set(inFlight.current));
     }
-    if (savedRevision === undefined || !left.current || isDiscardedAfterLeaving(id)) return;
+    if (savedRevision === undefined || !left.current || isDiscarded(id)) return;
     // 保存の途中で画面を離れた場合、その間の編集を保存するタイマーはもう動かない。
     const latest = knownDrafts.current[id];
     if (latest && (latest.title.trim() !== attempt.title || latest.body !== attempt.body)) {
