@@ -82,6 +82,8 @@ export function createInviteService({ repository, workspaces, cipher, access, no
     async rejectRequest(userId: string, slug: string, id: string) {
       const { workspace } = await access.manageTeam(userId, slug);
       await workspaces.exclusively(workspace.id, async () => {
+        // 承認と同じく、順番を待つ間に権限を失った人には却下させない。
+        await access.manageTeam(userId, slug);
         const request = await repository.findRequest(workspace.id, id);
         if (!request) throw new OperationError("not-found", "参加申請が見つかりません。");
         await repository.deleteRequest(workspace.id, request.userId);
