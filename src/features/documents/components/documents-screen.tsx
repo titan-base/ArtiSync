@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { startTransition, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { DocumentLink as Link } from "./document-link";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
@@ -38,7 +38,7 @@ const formLabels = {
 export type DocumentProject = { id: string; name: string };
 
 // ownerId はログイン中のユーザー。下書きはユーザーごとにこのブラウザーへ保存する。
-export function DocumentsScreen({ ownerId, workspace, project, projects, readOnly, initialFolders, initialEntries }: {
+export function DocumentsScreen({ ownerId, workspace, project, projects, readOnly, initialFolders, initialEntries, projectTabs }: {
   ownerId: string;
   workspace: { slug: string; name: string };
   project: DocumentProject;
@@ -47,6 +47,8 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   readOnly: boolean;
   initialFolders: DocumentFolder[];
   initialEntries: DocumentSummary[];
+  // プロジェクトの画面を切り替えるタブ。ヘッダーに出す。
+  projectTabs?: ReactNode;
 }) {
   const params = useSearchParams();
   const workspaceHref = `/w/${workspace.slug}`;
@@ -434,7 +436,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
 
   return (
     <main className={`bg-slate-50 text-slate-900 ${isMissing ? "min-h-screen" : "flex h-dvh flex-col overflow-hidden"}`}>
-      <WorkspaceHeader workspace={{ name: workspace.name, href: workspaceHref }} projectName={project.name} trail={trail} title={entry?.title} />
+      <WorkspaceHeader workspace={{ name: workspace.name, href: workspaceHref }} projectName={project.name} trail={trail} title={entry?.title}>{projectTabs}</WorkspaceHeader>
       {recoveryError && <p role="alert" className="px-4 py-1 text-xs text-amber-900">端末の下書き保存に失敗しました。タブを閉じたり再読み込みしたりする前に、自動保存の状態を確認してください。</p>}
       {actionError && <p role="alert" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-rose-700">{actionError}</p>}
       {placementTarget && <div className="mx-auto max-w-lg px-4 pt-4">

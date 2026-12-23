@@ -1,4 +1,5 @@
 import { DocumentsScreen } from "@/features/documents/components/documents-screen";
+import { ProjectTabs } from "@/features/projects/components/project-tabs";
 import { documentService, projectService, workspaceService } from "@/server/bootstrap";
 import { orNotFound, requirePageUser } from "../../../../../_lib/page-access";
 
@@ -22,6 +23,7 @@ export default async function DocumentsPage({ params, searchParams }: {
   return (
     <DocumentsScreen key={`${user.id}/${projectId}`} ownerId={user.id} workspace={{ slug, name: workspace.name }}
       project={project} projects={items} readOnly={workspace.role === "observer"}
-      initialFolders={folders} initialEntries={entries} />
+      initialFolders={folders} initialEntries={entries}
+      projectTabs={<ProjectTabs slug={slug} projectId={projectId} current="documents" />} />
   );
 }
