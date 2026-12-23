@@ -8,6 +8,7 @@ import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
 const hooks = registerTypeScriptHooks();
 const { createDocumentRequest, DocumentRequestError, documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { createDocumentService } = await import("../src/server/application/documents/documents.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
 // Exercise the repository's Drizzle queries without connecting to a developer database.
 const fixture = "data:text/javascript,export const db = {}";
@@ -27,6 +28,8 @@ test("folders and documents retain insertion order after listing and restoration
   context.after(() => sqlite.close());
   sqlite.exec(`
     create table organization (id text);
+    create table projects (id text, workspace_id text, name text);
+    insert into projects values ('project', 'workspace', 'Project'), ('other', 'workspace', 'Other project');
     create table document_folders (id integer primary key, workspace_id text, project_id text, parent_id integer, name text, position integer);
     create table documents (id integer primary key, workspace_id text, project_id text, folder_id integer, title text,
       body text, revision integer, updated_by text, position integer, deleted_at text);
@@ -58,6 +61,14 @@ test("folders and documents retain insertion order after listing and restoration
   }
   assert.deepEqual(list.entries.map((item) => [item.title, item.position]), expected);
   assert.deepEqual((await documentRepository.list(other)).entries.map((item) => [item.title, item.position]), [["Other", 0]]);
+  // 移動先を返すのは、同じワークスペースの別のプロジェクトにある、削除されていない文書だけ。
+  const { id: movedId } = (await documentRepository.list(other)).entries[0];
+  const findMoved = (from, id) => documentRepository.transaction(from, (work) => work.findMovedProject(id));
+  assert.deepEqual(await findMoved(scope, movedId), { id: "other", name: "Other project" });
+  assert.equal(await findMoved(other, movedId), undefined);
+  assert.equal(await findMoved({ ...scope, workspaceId: "stranger" }, movedId), undefined);
+  sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(movedId);
+  assert.equal(await findMoved(scope, movedId), undefined);
   sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(list.entries[0].id);
   const restored = await documentRepository.transaction(scope, (work) => work.markRestored(list.entries[0].id));
   assert.equal(restored.position, 0);
@@ -208,6 +219,22 @@ test("saving accepts a 512 KiB body even when JSON escaping doubles its size", a
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { id, ...content, revision: 2 });
   assert.equal((await save(body + "x")).status, 400);
+});
+
+test("saving a moved document tells the client where it went", async (context) => {
+  const project = { id: "other", name: "Other project" };
+  const service = createDocumentService({
+    transaction: async (_scope, work) => work({ lockDocument: async () => undefined, findMovedProject: async () => project }),
+  }, { edit: async () => ({ workspace: { id: "workspace" } }) }, { find: async () => ({ id: "project" }) });
+  const request = testRoutes(service);
+  context.mock.method(globalThis, "fetch", (_url, options) => request("/" + id, options));
+  await assert.rejects(requestDocuments("/" + id, {
+    method: "PUT", body: JSON.stringify({ title: "Title", body: "", baseRevision: 1, requestId: id }),
+  }), (error) => {
+    assert.equal(error.status, 404);
+    assert.deepEqual(error.movedTo, project);
+    return true;
+  });
 });
 
 test("saving accepts sixfold JSON escaping but still limits the request stream", async () => {

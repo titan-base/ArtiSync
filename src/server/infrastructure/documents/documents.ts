@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { documentFolders, documentSaveRequests, documents, documentVersions, organization, projects, user } from "@/db/schema";
 import { documentHistoryPageSize, type DocumentKind, type DocumentRepository, type DocumentScope, type DocumentTransaction } from "../../domain/documents/documents";
@@ -237,6 +237,13 @@ function documentTransaction(tx: Transaction, scope: DocumentScope): DocumentTra
       const [entry] = await tx.select({ ...documentFields, updatedBy: documents.updatedBy }).from(documents)
         .where(activeDocument(id)).for("update");
       return entry;
+    },
+
+    async findMovedProject(id) {
+      const [project] = await tx.select({ id: projects.id, name: projects.name }).from(documents)
+        .innerJoin(projects, eq(projects.id, documents.projectId))
+        .where(and(eq(documents.workspaceId, workspaceId), ne(documents.projectId, projectId), eq(documents.id, id), isNull(deletedAt)));
+      return project;
     },
 
     async findSaveRequest(id, requestId) {

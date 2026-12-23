@@ -81,6 +81,9 @@ export function createDocumentRoutes(service: ReturnType<typeof createDocumentSe
       const { baseRevision, requestId, ...content } = c.req.valid("json");
       const result = await service.save(requestTarget(c), c.req.valid("param").id, baseRevision, requestId, content);
       if (result.status === "missing") return c.notFound();
+      if (result.status === "moved") {
+        return c.json({ error: `この文書は「${result.project.name}」へ移動されました。`, movedTo: result.project }, 404);
+      }
       if (result.status === "request-mismatch") return c.json({ error: "保存要求IDが再利用されました。" }, 422);
       return c.json(result.entry, result.status === "conflict" ? 409 : 200);
     })

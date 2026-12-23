@@ -110,7 +110,9 @@ function browser(context) {
   return values;
 }
 
-async function mountDrafts(context, request, locked = new Set()) {
+const noMove = () => { throw new Error("unexpected move"); };
+
+async function mountDrafts(context, request, locked = new Set(), locate = noMove) {
   let screen;
   context.after(() => screen?.hide());
   const stored = browser(context);
@@ -119,7 +121,7 @@ async function mountDrafts(context, request, locked = new Set()) {
   const state = { locked, readOnly: false };
   const update = () => {};
   screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", state.locked, update, entries,
-    { readOnly: state.readOnly }));
+    { readOnly: state.readOnly, locate }));
   await settle();
   return { screen, stored, state, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
 }
@@ -189,7 +191,7 @@ test("a draft left by another tab counts as stored until it is discarded", async
   const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
   const entries = [entry], locked = new Set(), update = () => {};
   screen = mount(() => useDocumentDrafts(async () => {}, "user", "/w/team/p/a/documents", "a", locked, update, entries,
-    { readOnly: false }));
+    { readOnly: false, locate: noMove }));
   await settle();
   const [record] = screen.current.recoveryOptions.a;
   assert.equal(record.draft.body, "new");
@@ -234,6 +236,43 @@ test("a draft becomes a recovery record once the editor is demoted to read only"
   await settle();
   assert.equal(stored.has(record.key), false);
   assert.deepEqual(screen.current.recoveryOptions.a, []);
+});
+
+test("a save follows a document moved to another project", async (context) => {
+  const project = { id: "b", name: "B" };
+  const request = context.mock.fn(async () => { throw new DocumentRequestError(404, "moved", project); });
+  let stored;
+  const paths = [];
+  const movedRequest = context.mock.fn(async (path, options) => {
+    paths.push(...[...stored.values()].map((value) => JSON.parse(value).path));
+    return saved(options, 2);
+  });
+  const locate = (id) => ({ request: movedRequest, path: `/w/team/p/${id}/documents` });
+  const mounted = await mountDrafts(context, request, new Set(), locate);
+  const { screen, edit } = mounted;
+  stored = mounted.stored;
+  await edit("new");
+  await screen.current.save("a");
+  await settle();
+  const sent = (mock) => JSON.parse(mock.mock.calls[0].arguments[1].body);
+  assert.deepEqual(sent(movedRequest), sent(request));
+  assert.deepEqual(paths, ["/w/team/p/b/documents"]);
+  assert.deepEqual([screen.current.drafts, screen.current.moves], [{}, { a: { title: "Title", project } }]);
+  assert.equal(stored.size, 0);
+  await edit("again");
+  await screen.current.save("a");
+  assert.deepEqual([request.mock.callCount(), movedRequest.mock.callCount()], [1, 2]);
+});
+
+test("a document that keeps moving stops being followed and keeps its draft", async (context) => {
+  const request = context.mock.fn(async () => { throw new DocumentRequestError(404, "moved", { id: "b", name: "B" }); });
+  const { screen, stored, edit } = await mountDrafts(context, request, new Set(), () => ({ request, path: "/w/team/p/b/documents" }));
+  await edit("new");
+  await screen.current.save("a");
+  await settle();
+  assert.equal(request.mock.callCount(), 4);
+  assert.equal(screen.current.errors.a, "moved");
+  assert.equal(stored.size, 1);
 });
 
 test("returning to the screen refreshes the list but the first visit does not", async (context) => {

@@ -60,7 +60,10 @@ export function createDocumentService(repository: DocumentRepository, access: Pi
       const fingerprint = createHash("sha256").update(JSON.stringify([revision, content.title, content.body])).digest("hex");
       return repository.transaction(await edit(target), async (tx) => {
         const locked = await tx.lockDocument(id);
-        if (!locked) return { status: "missing" };
+        if (!locked) {
+          const project = await tx.findMovedProject(id);
+          return project ? { status: "moved", project } : { status: "missing" };
+        }
         const current = withoutEditor(locked);
 
         const processed = await tx.findSaveRequest(id, requestId);

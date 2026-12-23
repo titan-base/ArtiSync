@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { DocumentContent, DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
+import type { DocumentContent, DocumentEntry, DocumentListing, DocumentProject } from "@/server/domain/documents/documents";
 import { authClient } from "@/lib/auth-client";
 import { clearDocumentDraftMemory, documentDraftKeys, documentDraftSignOutKey, documentDraftStoragePrefix, readDocumentDraft,
   purgeDocumentDrafts, removeDocumentDraft, stopWarningAboutMemoryDrafts, writeDocumentDraft } from "@/lib/document-draft-storage";
@@ -23,7 +23,12 @@ export function tryPurgeDocumentDrafts(ownerId: string, id: string) {
 type Draft = DocumentContent & { revision: number };
 type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
 export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
+// 文書を保存する先。path は下書きと一緒に覚えておく、文書画面のパス。
+export type DocumentLocation = { request: DocumentRequest; path: string };
+export type DocumentMove = { title: string; project: DocumentProject };
 const maxBytes = 512 * 1024;
+// 保存している間に続けて移されても、移動先を追うのはこの回数まで。
+const maxRelocations = 3;
 
 // 保存してある下書きを読む。壊れていて復旧できないものは undefined を返す。
 function readRecoveryRecord(key: string): RecoveryRecord | undefined {
@@ -69,9 +74,10 @@ async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttem
 }
 
 // lockedIds は削除や移動の途中の文書。終わるまで編集も保存も受け付けない。
+// locate は、文書が別のプロジェクトへ移されていたときに、そのプロジェクトでの保存先を返す。
 export function useDocumentDrafts(request: DocumentRequest, ownerId: string, path: string, documentKey: string, lockedIds: ReadonlySet<string>,
   updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[],
-  { readOnly }: { readOnly: boolean }) {
+  { readOnly, locate }: { readOnly: boolean; locate: (projectId: string) => DocumentLocation }) {
   const session = authClient.useSession();
   const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -102,6 +108,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   const attempts = useRef(new Map<string, SaveAttempt>());
   const timers = useRef(new Map<string, { draft: Draft; handle: number }>());
   const [conflicts, setConflicts] = useState<Record<string, DocumentEntry>>({});
+  const locations = useRef(new Map<string, DocumentLocation>());
+  const [moves, setMoves] = useState<Record<string, DocumentMove>>({});
   const left = useRef(false);
   const hasDrafts = Object.keys(drafts).length > 0;
 
@@ -168,7 +176,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     const key = `${storagePrefix}${id}/${writer.current ||= crypto.randomUUID()}`;
     const changedAt = Date.now();
     const attempt = attempts.current.get(id);
-    const value = JSON.stringify({ draft, changedAt, attempt, path });
+    const value = JSON.stringify({ draft, changedAt, attempt, path: locations.current.get(id)?.path ?? path });
     if (!writeDocumentDraft(key, value)) queueMicrotask(() => setRecoveryError(true));
     recoveryRecords.current.set(id, { key, value, changedAt, draft, attempt });
   }, [storagePrefix, path]);
@@ -286,6 +294,26 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     }
   }
 
+  // 編集中に別のプロジェクトへ移された文書は、移動先へ同じ保存要求を送り直す。
+  async function saveWhereMoved(id: string, draft: Draft, attempt: SaveAttempt) {
+    for (let relocations = 0; ; relocations++) {
+      try {
+        return await sendSave(locations.current.get(id)?.request ?? request, id, attempt);
+      } catch (failure) {
+        const project = failure instanceof DocumentRequestError ? failure.movedTo : undefined;
+        if (!project || relocations === maxRelocations) throw failure;
+        locations.current.set(id, locate(project.id));
+        setMoves((previous) => ({ ...previous, [id]: { title: attempt.title, project } }));
+        // 「編集に戻る」で移動先を開けるよう、下書きが覚えているパスも書き換える。
+        try {
+          writeDraft(id, knownDrafts.current[id] ?? draft);
+        } catch {
+          setRecoveryError(true);
+        }
+      }
+    }
+  }
+
   async function save(id: string, draft: Draft | undefined = drafts[id]) {
     if (signedOut.current || lockedIds.has(id) || !draft || inFlight.current.has(id) || conflicts[id]) return;
     const title = draft.title.trim();
@@ -313,7 +341,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     setSavingIds(new Set(inFlight.current));
     setErrors((previous) => ({ ...previous, [id]: "" }));
     try {
-      const { status, data } = await sendSave(request, id, attempt);
+      const { status, data } = await saveWhereMoved(id, draft, attempt);
       const saved: DocumentEntry = data;
       attempts.current.delete(id);
       updateEntry(saved);
@@ -451,5 +479,5 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     return tryPurgeDocumentDrafts(ownerId, id);
   }
 
-  return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired: sessionExpired || sessionChanged };
+  return { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, moves, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired: sessionExpired || sessionChanged };
 }

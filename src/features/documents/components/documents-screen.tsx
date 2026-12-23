@@ -2,8 +2,9 @@
 
 import { startTransition, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
+import NextLink from "next/link";
 import { DocumentLink as Link } from "./document-link";
-import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentSummary } from "@/server/domain/documents/documents";
+import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement, DocumentPosition, DocumentProject, DocumentSummary } from "@/server/domain/documents/documents";
 import { entryPath, folderPath, getFolderSubtreeIds, getFolderTrail } from "../navigation/document-navigation";
 import { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, setReading, togglePin, type Pane, type PaneTabs } from "../navigation/document-pane-state";
 import { createDocumentRequest, documentsApiPath } from "../api/documents-api";
@@ -35,8 +36,6 @@ const formLabels = {
   rename: "フォルダ名を変更",
 };
 
-export type DocumentProject = { id: string; name: string };
-
 // ownerId はログイン中のユーザー。下書きはユーザーごとにこのブラウザーへ保存する。
 export function DocumentsScreen({ ownerId, workspace, project, projects, readOnly, initialFolders, initialEntries, projectTabs }: {
   ownerId: string;
@@ -52,6 +51,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
 }) {
   const params = useSearchParams();
   const workspaceHref = `/w/${workspace.slug}`;
+  const documentsPath = (projectId: string) => `${workspaceHref}/p/${projectId}/documents`;
   const requestDocuments = useMemo(() => createDocumentRequest(documentsApiPath(workspace.slug, project.id)), [workspace.slug, project.id]);
   const [folders, setFolders] = useState(initialFolders);
   const [entries, setEntries] = useState<DocumentListing[]>(initialEntries);
@@ -206,7 +206,11 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, lockedIds, updateEntry, entries, { readOnly });
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, moves, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, documentsPath(project.id), documentKey, lockedIds, updateEntry, entries, {
+    readOnly,
+    locate: (projectId) => ({ request: createDocumentRequest(documentsApiPath(workspace.slug, projectId)), path: documentsPath(projectId) }),
+  });
+  const movedAway = Object.entries(moves).filter(([, move]) => move.project.id !== project.id);
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const projectPanel = sideView === "tags" || sideView === "properties";
   const needsWorkspaceBodies = bodySearching || (sideOpen !== false && (sideView === "backlinks" || projectPanel) && Boolean(sideEntry));
@@ -449,6 +453,16 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
       <WorkspaceHeader workspace={{ name: workspace.name, href: workspaceHref }} projectName={project.name} trail={trail} title={entry?.title}>{projectTabs}</WorkspaceHeader>
       {recoveryError && <p role="alert" className="px-4 py-1 text-xs text-amber-900">端末の下書き保存に失敗しました。タブを閉じたり再読み込みしたりする前に、自動保存の状態を確認してください。</p>}
       {actionError && <p role="alert" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-rose-700">{actionError}</p>}
+      {movedAway.map(([id, move]) => {
+        const blocked = Boolean(errors[id] || conflicts[id]);
+        return <p key={id} role="status" className="px-4 py-2 text-sm text-amber-900">
+          「{move.title}」は「{move.project.name}」へ移動されました。
+          {drafts[id] && !blocked ? "編集内容を移動先に保存しています…" : <>
+            {blocked ? "編集内容はまだ保存できていません。移動先で下書きを復旧できます。" : "編集内容は移動先に保存しました。"}
+            <NextLink href={documentsPath(move.project.id) + entryPath(id)} className="ml-2 underline">移動先で開く</NextLink>
+          </>}
+        </p>;
+      })}
       {placementTarget && <div className="mx-auto max-w-lg px-4 pt-4">
         <DocumentPlacementForm key={placementTarget.item.id} target={placementTarget} folders={folders} entries={entries} project={project} projects={projects}
           onSubmit={(placement) => place(placementTarget.kind, placementTarget.item.id, placement)}

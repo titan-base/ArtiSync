@@ -31,9 +31,13 @@ export type DocumentVersion = DocumentContent & {
 };
 export type DocumentVersionSummary = Omit<DocumentVersion, "body">;
 
+export type DocumentProject = { id: string; name: string };
+
+// moved は、文書が同じワークスペースの別のプロジェクト（project）へ移されていたことを表す。
 export type SaveDocumentResult =
   | { status: "missing" }
   | { status: "request-mismatch" }
+  | { status: "moved"; project: DocumentProject }
   | { status: "saved" | "conflict"; entry: DocumentEntry };
 
 // parentId が null なら、プロジェクトの一番上に置く。projectId は別のプロジェクトへ移すときだけ指定する。
@@ -105,6 +109,8 @@ export interface DocumentTransaction {
   moveToProject(kind: DocumentKind, id: string, target: { projectId: string; parentId: string | null }): Promise<boolean>;
   setPosition(kind: DocumentKind, position: DocumentPosition): Promise<boolean>;
   lockDocument(id: string): Promise<(DocumentEntry & { updatedBy: string | null }) | undefined>;
+  // 文書が同じワークスペースの別のプロジェクトにあれば、そのプロジェクトを返す。
+  findMovedProject(id: string): Promise<DocumentProject | undefined>;
   findSaveRequest(id: string, requestId: string): Promise<{ fingerprint: string; revision: number; expired: boolean } | undefined>;
   deleteExpiredSaveRequest(id: string, requestId: string): Promise<void>;
   recordSaveRequest(id: string, requestId: string, fingerprint: string, revision: number): Promise<void>;
