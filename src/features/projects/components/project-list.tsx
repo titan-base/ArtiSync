@@ -53,7 +53,7 @@ function ProjectRow({ slug, project, canEdit, canDelete }: { slug: string; proje
   return (
     <li className="grid gap-2 py-3 text-sm">
       {draft === undefined ? <div className="flex flex-wrap items-center gap-2">
-        <Link href={`/w/${slug}/p/${project.id}/documents`} className="min-w-40 grow break-all font-medium text-violet-700 hover:underline">{project.name}</Link>
+        <Link href={`/w/${slug}/p/${project.id}`} className="min-w-40 grow break-all font-medium text-violet-700 hover:underline">{project.name}</Link>
         {canEdit && <button type="button" className={secondaryButton} onClick={() => setDraft(project.name)}>名前を変更</button>}
         {canDelete && <ConfirmDelete label="削除" name={project.name} description="プロジェクトと、その中の文書・フォルダがすべて消えます。元に戻せません。"
           onDelete={async (confirmation) => {
