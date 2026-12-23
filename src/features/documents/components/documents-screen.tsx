@@ -454,7 +454,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
       {recoveryError && <p role="alert" className="px-4 py-1 text-xs text-amber-900">端末の下書き保存に失敗しました。タブを閉じたり再読み込みしたりする前に、自動保存の状態を確認してください。</p>}
       {actionError && <p role="alert" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-rose-700">{actionError}</p>}
       {movedAway.map(([id, move]) => {
-        const blocked = Boolean(errors[id] || conflicts[id]);
+        const blocked = Boolean(move.record || errors[id] || conflicts[id]);
         return <p key={id} role="status" className="px-4 py-2 text-sm text-amber-900">
           「{move.title}」は「{move.project.name}」へ移動されました。
           {drafts[id] && !blocked ? "編集内容を移動先に保存しています…" : <>

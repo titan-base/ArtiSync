@@ -25,7 +25,8 @@ type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string }
 export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
 // 文書を保存する先。path は下書きと一緒に覚えておく、文書画面のパス。
 export type DocumentLocation = { request: DocumentRequest; path: string };
-export type DocumentMove = { title: string; project: DocumentProject };
+// record は、移動先に保存できず復旧用に残した下書き。
+export type DocumentMove = { title: string; project: DocumentProject; record?: RecoveryRecord };
 const maxBytes = 512 * 1024;
 // 保存している間に続けて移されても、移動先を追うのはこの回数まで。
 const maxRelocations = 3;
@@ -43,6 +44,15 @@ function readRecoveryRecord(key: string): RecoveryRecord | undefined {
     return { key, value, changedAt, draft, attempt: savedAttempt };
   } catch {
     return;
+  }
+}
+
+// 下書きがほかの画面で復旧・破棄されずに残っているか。確かめられないときは残っているとみなす。
+function isStoredRecord({ key, value }: RecoveryRecord) {
+  try {
+    return readDocumentDraft(key) === value;
+  } catch {
+    return true;
   }
 }
 
@@ -99,7 +109,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   const recoveryRecords = useRef(new Map<string, RecoveryRecord>());
   const acceptedRecords = useRef(new Map<string, RecoveryRecord>());
   const [recoveryOptions, setRecoveryOptions] = useState<Record<string, RecoveryRecord[]>>({});
-  const writer = useRef("");
+  // 下書きを保存するキーの末尾。復旧用に移した記録を上書きしないよう、文書ごとに持つ。
+  const writers = useRef(new Map<string, string>());
   const scannedIds = useRef(new Set<string>());
   const storagePrefix = documentDraftStoragePrefix(ownerId);
   const signedOut = useRef(false);
@@ -146,14 +157,13 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     queueMicrotask(() => {
       if (canceled) return;
       const recovered: Record<string, RecoveryRecord[]> = {};
-      writer.current ||= crypto.randomUUID();
       const ids = new Set(documentKey ? documentKey.split(",") : []);
       const allowed = new Set([...ids].filter((id) => !scannedIds.current.has(id)));
       scannedIds.current = ids;
       try {
         for (const key of allowed.size ? documentDraftKeys(ownerId, true) : []) {
           const id = key.slice(storagePrefix.length).split("/")[0];
-          if (!allowed.has(id) || key.split("/").at(-1) === writer.current) continue;
+          if (!allowed.has(id) || key === recoveryRecords.current.get(id)?.key) continue;
           const record = readRecoveryRecord(key);
           if (record) (recovered[id] ??= []).push(record);
         }
@@ -173,7 +183,9 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
 
   const writeDraft = useCallback((id: string, draft: Draft) => {
     if (signedOut.current) return;
-    const key = `${storagePrefix}${id}/${writer.current ||= crypto.randomUUID()}`;
+    const writer = writers.current.get(id) ?? crypto.randomUUID();
+    writers.current.set(id, writer);
+    const key = `${storagePrefix}${id}/${writer}`;
     const changedAt = Date.now();
     const attempt = attempts.current.get(id);
     const value = JSON.stringify({ draft, changedAt, attempt, path: locations.current.get(id)?.path ?? path });
@@ -447,25 +459,53 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     setConflicts(remove);
   }
 
-  // 編集中に閲覧のみへ変わった人の下書きは、もう保存できない。確認と破棄ができるよう復旧用の下書きへ移す。
+  // 別のプロジェクトへ移されて一覧から消え、移動先への保存も止まった文書。この画面にはもう解決する場所がない。
+  const strandedKey = Object.keys(drafts).filter((id) => moves[id] && (conflicts[id] || errors[id]) &&
+    !savingIds.has(id) && !entries.some((entry) => entry.id === id)).join(",");
+
+  // この画面で保存できなくなった下書きを、確認と破棄ができるよう復旧用の下書きへ移す。
+  // 編集中に閲覧のみへ変わった人の下書きすべてと、strandedKey の文書が対象。
   const setAsideDrafts = useEffectEvent(() => {
-    if (inFlight.current.size) return;
+    const stranded = strandedKey.split(",");
     for (const id of Object.keys(drafts)) {
+      if (inFlight.current.has(id) || !readOnly && !stranded.includes(id)) continue;
+      // 通信が切れて止まった保存は、つながったときに自動で送り直す。
+      if (!readOnly && !conflicts[id] && attempts.current.has(id) && !navigator.onLine) continue;
       const record = recoveryRecords.current.get(id);
       if (!record) continue;
+      // 移動先の画面で先に復旧か破棄を済ませていれば、記録も知らせも残さない。
+      const resolved = !readOnly && !isStoredRecord(record);
       // 先に外しておき、下書きを片付ける effect に保存済みの記録を消させない。
       recoveryRecords.current.delete(id);
-      setRecoveryOptions((previous) => ({
-        ...previous, [id]: [record, ...(previous[id] ?? []).filter((item) => item.key !== record.key)],
-      }));
+      writers.current.delete(id);
+      if (!resolved) {
+        setRecoveryOptions((previous) => ({
+          ...previous, [id]: [record, ...(previous[id] ?? []).filter((item) => item.key !== record.key)],
+        }));
+      }
+      setMoves((previous) => {
+        if (!previous[id]) return previous;
+        const next = { ...previous, [id]: { ...previous[id], record } };
+        if (resolved) delete next[id];
+        return next;
+      });
       discard(id);
     }
-    // 編集できる権限に戻ったあとの下書きで、移した記録を上書きしない。
-    writer.current = crypto.randomUUID();
   });
   useEffect(() => {
-    if (readOnly && ready && hasDrafts && !savingIds.size) queueMicrotask(setAsideDrafts);
-  }, [readOnly, ready, hasDrafts, savingIds]);
+    if (ready && hasDrafts && (readOnly ? !savingIds.size : strandedKey)) queueMicrotask(setAsideDrafts);
+  }, [readOnly, ready, hasDrafts, savingIds, strandedKey]);
+
+  // 復旧用に残した下書きが移動先や別のタブで片付いたら、「保存できていません」の知らせも消す。
+  useEffect(() => {
+    const forgetResolvedMoves = () => setMoves((previous) => {
+      const remaining = Object.entries(previous).filter(([, { record }]) => !record || isStoredRecord(record));
+      return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
+    });
+    queueMicrotask(forgetResolvedMoves);
+    window.addEventListener("storage", forgetResolvedMoves);
+    return () => window.removeEventListener("storage", forgetResolvedMoves);
+  }, []);
 
   function purgeDrafts(id: string) {
     discard(id);

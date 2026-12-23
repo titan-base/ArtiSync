@@ -102,7 +102,7 @@ function browser(context) {
   const window = Object.assign(new EventTarget(), {
     setTimeout: (...args) => setTimeout(...args), clearTimeout: (handle) => clearTimeout(handle),
   });
-  for (const [name, value] of Object.entries({ window, localStorage: storage })) {
+  for (const [name, value] of Object.entries({ window, localStorage: storage, navigator: { onLine: true } })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
     context.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
@@ -118,9 +118,9 @@ async function mountDrafts(context, request, locked = new Set(), locate = noMove
   const stored = browser(context);
   const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
   const entries = [entry];
-  const state = { locked, readOnly: false };
+  const state = { locked, readOnly: false, entries };
   const update = () => {};
-  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", state.locked, update, entries,
+  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", state.entries.map(({ id }) => id).join(","), state.locked, update, state.entries,
     { readOnly: state.readOnly, locate }));
   await settle();
   return { screen, stored, state, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
@@ -273,6 +273,85 @@ test("a document that keeps moving stops being followed and keeps its draft", as
   assert.equal(request.mock.callCount(), 4);
   assert.equal(screen.current.errors.a, "moved");
   assert.equal(stored.size, 1);
+});
+
+// 別の人が文書をプロジェクト b へ移し、移動先への保存が reply の結果になった画面。
+async function mountMoved(context, reply) {
+  const project = { id: "b", name: "B" };
+  const request = async () => { throw new DocumentRequestError(404, "moved", project); };
+  const movedRequest = context.mock.fn(reply);
+  const mounted = await mountDrafts(context, request, new Set(), () => ({ request: movedRequest, path: "/w/team/p/b/documents" }));
+  await mounted.edit("mine");
+  await mounted.screen.current.save("a");
+  await settle();
+  const leaveList = async () => { mounted.state.entries = []; mounted.screen.render(); await settle(); };
+  return { ...mounted, movedRequest, leaveList };
+}
+const conflict = async () => ({ status: 409, data: { id: "a", title: "Title", body: "theirs", revision: 2 } });
+
+test("a conflict after a move becomes a recovery record once the document leaves the list", async (context) => {
+  const { screen, stored, state, edit, leaveList } = await mountMoved(context, conflict);
+  // 一覧に残っている間は、この画面で競合を解決できる。
+  assert.equal(screen.current.drafts.a.body, "mine");
+  assert.equal(screen.current.conflicts.a.body, "theirs");
+  const entries = state.entries;
+  await leaveList();
+  assert.deepEqual([screen.current.drafts, screen.current.conflicts, screen.current.errors], [{}, {}, {}]);
+  const { record } = screen.current.moves.a;
+  assert.equal(record.draft.body, "mine");
+  assert.deepEqual([...stored], [[record.key, record.value]]);
+  assert.equal(JSON.parse(record.value).path, "/w/team/p/b/documents");
+  // 元のプロジェクトへ戻された文書でも復旧でき、新しい編集で記録を上書きしない。
+  state.entries = entries;
+  screen.render();
+  await settle();
+  assert.deepEqual(screen.current.recoveryOptions.a.map(({ key }) => key), [record.key]);
+  await edit("newer");
+  assert.equal(stored.size, 2);
+  assert.equal(stored.get(record.key), record.value);
+});
+
+test("a rejected save after a move is set aside and forgotten once resolved elsewhere", async (context) => {
+  const { screen, stored, leaveList } = await mountMoved(context, async () => { throw new DocumentRequestError(400, "rejected"); });
+  await leaveList();
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  assert.equal(stored.size, 1);
+  screen.hide();
+  screen.show();
+  await settle();
+  assert.ok(screen.current.moves.a.record);
+  stored.clear();
+  window.dispatchEvent(new Event("storage"));
+  await settle();
+  assert.deepEqual(screen.current.moves, {});
+});
+
+test("a moved draft resolved in its new project leaves nothing behind on return", async (context) => {
+  const { screen, stored, leaveList } = await mountMoved(context, conflict);
+  screen.hide();
+  stored.clear();
+  screen.show();
+  await leaveList();
+  assert.deepEqual([screen.current.drafts, screen.current.conflicts, screen.current.moves], [{}, {}, {}]);
+  assert.equal(stored.size, 0);
+});
+
+test("a moved draft interrupted offline waits for the connection instead of being set aside", async (context) => {
+  let online = false;
+  const { screen, leaveList, movedRequest } = await mountMoved(context, async (path, options) => {
+    if (!online) { navigator.onLine = false; throw new TypeError("offline"); }
+    return saved(options, 2);
+  });
+  await leaveList();
+  assert.equal(screen.current.drafts.a.body, "mine");
+  online = navigator.onLine = true;
+  window.dispatchEvent(new Event("online"));
+  await settle();
+  await screen.current.save("a");
+  await settle();
+  assert.equal(movedRequest.mock.callCount(), 2);
+  assert.deepEqual(screen.current.drafts, {});
+  assert.equal(screen.current.moves.a.record, undefined);
 });
 
 test("returning to the screen refreshes the list but the first visit does not", async (context) => {
