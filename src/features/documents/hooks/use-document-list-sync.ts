@@ -21,6 +21,7 @@ export function useDocumentListSync(request: DocumentRequest, apply: (folders?: 
   const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
   const generation = useRef(0);
   const needsSync = useRef(false);
+  const mounted = useRef(false);
   const refresh = useCallback(async function refresh(id?: string): Promise<DocumentEntry | undefined> {
     if (!id && pending.current?.documentId) {
       needsSync.current = true;
@@ -76,6 +77,9 @@ export function useDocumentListSync(request: DocumentRequest, apply: (folders?: 
       // Window focus still refreshes the list when channels are unavailable.
     }
     window.addEventListener("focus", synchronize);
+    // 画面を離れても state は残る（Activity）。戻ってきたときは、離れていた間の変更を取り込む。
+    if (mounted.current) synchronize();
+    mounted.current = true;
     window.addEventListener(documentChangesChannel, invalidate);
     return () => {
       needsSync.current = false;

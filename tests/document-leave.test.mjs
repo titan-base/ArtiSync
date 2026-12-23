@@ -183,3 +183,20 @@ test("a locked document accepts neither edits nor saves until it is unlocked", a
   await edit("new");
   assert.equal(screen.current.drafts.a.body, "new");
 });
+
+test("returning to the screen refreshes the list but the first visit does not", async (context) => {
+  let screen;
+  context.after(() => screen?.hide());
+  browser(context);
+  const data = { folders: [], entries: [{ id: "new" }] };
+  const request = context.mock.fn(async () => ({ status: 200, data }));
+  const apply = context.mock.fn();
+  screen = mount(() => useDocumentListSync(request, apply));
+  await settle();
+  assert.equal(request.mock.callCount(), 0);
+  screen.hide();
+  screen.show();
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(apply.mock.calls[0].arguments.slice(0, 2), [data.folders, data.entries]);
+});
