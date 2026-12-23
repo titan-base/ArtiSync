@@ -81,7 +81,7 @@ const mock = registerHooks({
   load(url, context, next) { return next(isolated.get(url) ?? url, context); },
 });
 const { mount } = await import(reactFixture);
-const { useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
+const { hasStoredDocumentDraft, useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
 const { useDocumentListSync } = await import(hookUrl("use-document-list-sync") + "#leave");
 mock.deregister();
 loader.deregister();
@@ -171,6 +171,27 @@ test("a failed save on leaving keeps the draft on this device", async (context) 
   screen.show();
   await settle();
   assert.equal(screen.current.drafts.a.body, "new");
+});
+
+test("a draft left by another tab counts as stored until it is discarded", async (context) => {
+  let screen;
+  context.after(() => screen?.hide());
+  const stored = browser(context);
+  const key = "artisync:document-draft:user:a/other-tab";
+  stored.set(key, "broken");
+  assert.equal(hasStoredDocumentDraft("user", ["a"]), false);
+  stored.set(key, JSON.stringify({ draft: { title: "Title", body: "new", revision: 1 }, changedAt: 1, path: "/w/team/p/a/documents" }));
+  assert.equal(hasStoredDocumentDraft("user", ["b", "a"]), true);
+  assert.equal(hasStoredDocumentDraft("user", ["b"]), false);
+  assert.equal(hasStoredDocumentDraft("someone", ["a"]), false);
+  const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
+  const entries = [entry], locked = new Set(), update = () => {};
+  screen = mount(() => useDocumentDrafts(async () => {}, "user", "/w/team/p/a/documents", "a", locked, update, entries));
+  await settle();
+  const [record] = screen.current.recoveryOptions.a;
+  assert.equal(record.draft.body, "new");
+  screen.current.removeRecovery("a", record);
+  assert.equal(hasStoredDocumentDraft("user", ["a"]), false);
 });
 
 test("a locked document accepts neither edits nor saves until it is unlocked", async (context) => {

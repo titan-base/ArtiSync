@@ -10,7 +10,7 @@ import { createDocumentRequest, documentsApiPath } from "../api/documents-api";
 import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/markdown-extensions";
-import { useDocumentDrafts } from "../hooks/use-document-drafts";
+import { hasStoredDocumentDraft, useDocumentDrafts } from "../hooks/use-document-drafts";
 import { useDocumentPanes } from "../hooks/use-document-panes";
 import { mergeDocumentList, useDocumentListSync } from "../hooks/use-document-list-sync";
 import { DocumentPane, DocumentSyncError } from "./document-pane";
@@ -172,6 +172,10 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
     const leavesProject = Boolean(placement.projectId && placement.projectId !== project.id);
     if (leavesProject && movedIds.documents.some((item) => drafts[item] || savingIds.has(item))) {
       throw new Error("保存していない変更があります。自動保存が終わってから移動してください。");
+    }
+    // 下書きは元のプロジェクトのパスを覚えているので、残したまま移すと「編集に戻る」で開けなくなる。
+    if (leavesProject && hasStoredDocumentDraft(ownerId, movedIds.documents)) {
+      throw new Error("復旧待ちか、別のタブで編集中の下書きがあります。画面を開き直して下書きを復旧または破棄してから移動してください。");
     }
     moving.current = true;
     if (leavesProject) setMovingIds(new Set(movedIds.documents));

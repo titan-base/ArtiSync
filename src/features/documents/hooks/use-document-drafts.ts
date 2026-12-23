@@ -25,6 +25,29 @@ type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string }
 export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
 const maxBytes = 512 * 1024;
 
+// 保存してある下書きを読む。壊れていて復旧できないものは undefined を返す。
+function readRecoveryRecord(key: string): RecoveryRecord | undefined {
+  const value = readDocumentDraft(key);
+  if (!value) return;
+  try {
+    const { draft, changedAt, attempt } = JSON.parse(value);
+    if (typeof draft?.title !== "string" || typeof draft?.body !== "string" ||
+        !Number.isSafeInteger(draft.revision) || draft.revision <= 0 || !Number.isFinite(changedAt)) return;
+    const savedAttempt = typeof attempt?.requestId === "string" && attempt.baseRevision === draft.revision &&
+      typeof attempt.title === "string" && typeof attempt.body === "string" ? attempt as SaveAttempt : undefined;
+    return { key, value, changedAt, draft, attempt: savedAttempt };
+  } catch {
+    return;
+  }
+}
+
+// 復旧待ちや別のタブの下書きも含めて、復旧できる下書きがこのブラウザーに残っているかを調べる。
+export function hasStoredDocumentDraft(ownerId: string, ids: readonly string[]) {
+  const prefix = documentDraftStoragePrefix(ownerId);
+  return documentDraftKeys(ownerId, true).some((key) =>
+    ids.includes(key.slice(prefix.length).split("/")[0]) && readRecoveryRecord(key) !== undefined);
+}
+
 export function restoreDocumentDraft(record: RecoveryRecord, savedRevision: number | undefined) {
   const draft = savedRevision !== undefined && savedRevision > record.draft.revision
     ? { ...record.draft, revision: savedRevision } : record.draft;
@@ -122,18 +145,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
         for (const key of allowed.size ? documentDraftKeys(ownerId, true) : []) {
           const id = key.slice(storagePrefix.length).split("/")[0];
           if (!allowed.has(id) || key.split("/").at(-1) === writer.current) continue;
-          const value = readDocumentDraft(key);
-          if (!value) continue;
-          try {
-            const { draft, changedAt, attempt } = JSON.parse(value);
-            if (typeof draft?.title === "string" && typeof draft?.body === "string" &&
-                Number.isSafeInteger(draft.revision) && draft.revision > 0 &&
-                Number.isFinite(changedAt)) {
-              const savedAttempt = typeof attempt?.requestId === "string" && attempt.baseRevision === draft.revision &&
-                typeof attempt.title === "string" && typeof attempt.body === "string" ? attempt as SaveAttempt : undefined;
-              (recovered[id] ??= []).push({ key, value, changedAt, draft, attempt: savedAttempt });
-            }
-          } catch { /* Ignore an unreadable entry while recovering the other documents. */ }
+          const record = readRecoveryRecord(key);
+          if (record) (recovered[id] ??= []).push(record);
         }
       } catch {
         setRecoveryError(true);
