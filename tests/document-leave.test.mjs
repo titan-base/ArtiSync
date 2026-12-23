@@ -83,6 +83,7 @@ const mock = registerHooks({
 const { mount } = await import(reactFixture);
 const { hasStoredDocumentDraft, useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
 const { DocumentRequestError } = await import("../src/features/documents/api/documents-api.ts");
+const { discardStoredDraft, listDocumentDrafts } = await import("../src/lib/document-draft-storage.ts");
 const { useDocumentListSync } = await import(hookUrl("use-document-list-sync") + "#leave");
 mock.deregister();
 loader.deregister();
@@ -175,6 +176,128 @@ test("a failed save on leaving keeps the draft on this device", async (context) 
   screen.show();
   await settle();
   assert.equal(screen.current.drafts.a.body, "new");
+});
+
+// ログアウト前の確認で、本文が body の下書きだけを破棄する。
+function discardOnSignOutReview(body) {
+  const draft = listDocumentDrafts("user").drafts.find((item) => item.body === body);
+  assert.equal(discardStoredDraft(draft), true);
+}
+
+test("a draft discarded on the sign-out review is neither shown nor saved after returning", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let online = false;
+  const request = context.mock.fn(async (path, options) => {
+    if (!online) { navigator.onLine = false; throw new TypeError("offline"); }
+    return saved(options, 2);
+  });
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("discarded");
+  screen.hide();
+  await settle();
+  discardOnSignOutReview("discarded");
+  screen.show();
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  online = navigator.onLine = true;
+  window.dispatchEvent(new Event("online"));
+  await settle();
+  context.mock.timers.tick(5000);
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(stored.size, 0);
+  // 破棄したあとの新しい編集は、これまでどおり保存する。
+  await edit("newer");
+  context.mock.timers.tick(1000);
+  await settle();
+  assert.equal(JSON.parse(request.mock.calls[1].arguments[1].body).body, "newer");
+});
+
+test("a draft rejected by the server is not written back after being discarded", async (context) => {
+  const { screen, stored, edit } = await mountDrafts(context, async () => { throw new DocumentRequestError(400, "rejected"); });
+  await edit("discarded");
+  screen.hide();
+  await settle();
+  discardOnSignOutReview("discarded");
+  screen.show();
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  assert.equal(stored.size, 0);
+});
+
+test("an edit typed during a save is not sent once it is discarded after leaving", async (context) => {
+  let reply;
+  const request = context.mock.fn((path, options) => new Promise((resolve) => { reply = () => resolve(saved(options, 2)); }));
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("first");
+  void screen.current.save("a");
+  await settle();
+  await edit("discarded");
+  screen.hide();
+  discardOnSignOutReview("discarded");
+  reply();
+  await settle();
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(stored.size, 0);
+  screen.show();
+  await settle();
+  assert.deepEqual(screen.current.drafts, {});
+  assert.equal(stored.size, 0);
+});
+
+test("a discarded draft is not sent on to the project its document moved to", async (context) => {
+  let reject;
+  const request = () => new Promise((_, fail) => { reject = () => fail(new DocumentRequestError(404, "moved", { id: "b", name: "B" })); });
+  const { screen, stored, edit } = await mountDrafts(context, request);
+  await edit("discarded");
+  screen.hide();
+  await settle();
+  discardOnSignOutReview("discarded");
+  reject();
+  await settle();
+  assert.equal(stored.size, 0);
+  screen.show();
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.moves], [{}, {}]);
+});
+
+test("a conflict that arrives after its draft was discarded leaves nothing to resolve", async (context) => {
+  let reply;
+  const { screen, edit } = await mountDrafts(context, () => new Promise((resolve) => { reply = resolve; }));
+  await edit("discarded");
+  screen.hide();
+  await settle();
+  discardOnSignOutReview("discarded");
+  screen.show();
+  await settle();
+  reply({ status: 409, data: { id: "a", title: "Title", body: "theirs", revision: 2 } });
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.conflicts], [{}, {}]);
+});
+
+test("discarding a restored draft keeps the record it was restored from", async (context) => {
+  let screen;
+  context.after(() => screen?.hide());
+  const stored = browser(context);
+  const key = "artisync:document-draft:user:a/other-tab";
+  stored.set(key, JSON.stringify({ draft: { title: "Title", body: "source", revision: 1 }, changedAt: 1, path: "/w/team/p/a/documents" }));
+  const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
+  const entries = [entry], locked = new Set(), update = () => {};
+  screen = mount(() => useDocumentDrafts(async () => { throw new Error("offline"); }, "user", "/w/team/p/a/documents", "a", locked, update, entries,
+    { readOnly: false, locate: noMove }));
+  await settle();
+  screen.current.recover("a", screen.current.recoveryOptions.a[0], 1);
+  await settle();
+  screen.current.change(entry, { title: "Title", body: "edited" });
+  await settle();
+  screen.hide();
+  await settle();
+  discardOnSignOutReview("edited");
+  screen.show();
+  await settle();
+  assert.deepEqual(screen.current.drafts, {});
+  assert.deepEqual([...stored.keys()], [key]);
+  assert.deepEqual(screen.current.recoveryOptions.a.map((record) => record.key), [key]);
 });
 
 test("a draft left by another tab counts as stored until it is discarded", async (context) => {

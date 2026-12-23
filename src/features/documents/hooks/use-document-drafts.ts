@@ -215,6 +215,25 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     }
   }, []);
 
+  // 画面を離れている間に、ログアウト前の確認などで破棄された下書きは、この画面からも消して保存させない。
+  const dropDiscardedDrafts = useEffectEvent(() => {
+    for (const id of Object.keys(drafts)) {
+      const record = recoveryRecords.current.get(id);
+      if (!record || !isRemovedRecord(record)) continue;
+      recoveryRecords.current.delete(id);
+      // 復旧元の下書きが別に残っていれば、一緒に消さず、もう一度復旧できるようにする。
+      acceptedRecords.current.delete(id);
+      setMoves((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+      discard(id);
+    }
+  });
+  // 下の effect が下書きを書き直すと破棄されたことが分からなくなるため、先に確かめる。
+  useLayoutEffect(() => { dropDiscardedDrafts(); }, []);
+
   useLayoutEffect(() => {
     if (!ready) return;
     function persist() {
@@ -319,6 +338,12 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     }
   }
 
+  // 画面を離れたあとに下書きが破棄されたか。破棄されていたら、続きの保存を送らない。
+  function isDiscardedAfterLeaving(id: string) {
+    const record = recoveryRecords.current.get(id);
+    return left.current && record !== undefined && isRemovedRecord(record);
+  }
+
   // 編集中に別のプロジェクトへ移された文書は、移動先へ同じ保存要求を送り直す。
   async function saveWhereMoved(id: string, draft: Draft, attempt: SaveAttempt) {
     for (let relocations = 0; ; relocations++) {
@@ -326,7 +351,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
         return await sendSave(locations.current.get(id)?.request ?? request, id, attempt);
       } catch (failure) {
         const project = failure instanceof DocumentRequestError ? failure.movedTo : undefined;
-        if (!project || relocations === maxRelocations) throw failure;
+        if (!project || relocations === maxRelocations || isDiscardedAfterLeaving(id)) throw failure;
         locations.current.set(id, locate(project.id));
         setMoves((previous) => ({ ...previous, [id]: { title: attempt.title, project } }));
         // ログアウト前の確認から移動先を開けるよう、下書きが覚えているパスも書き換える。
@@ -371,6 +396,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       attempts.current.delete(id);
       updateEntry(saved);
       if (status === 409) {
+        // 保存の途中で下書きが破棄されていれば、解決する競合はない。
+        if (!recoveryRecords.current.has(id)) return;
         setDrafts((previous) => ({ ...previous }));
         setConflicts((previous) => ({ ...previous, [id]: saved }));
         return;
@@ -407,7 +434,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       inFlight.current.delete(id);
       setSavingIds(new Set(inFlight.current));
     }
-    if (savedRevision === undefined || !left.current) return;
+    if (savedRevision === undefined || !left.current || isDiscardedAfterLeaving(id)) return;
     // 保存の途中で画面を離れた場合、その間の編集を保存するタイマーはもう動かない。
     const latest = knownDrafts.current[id];
     if (latest && (latest.title.trim() !== attempt.title || latest.body !== attempt.body)) {
