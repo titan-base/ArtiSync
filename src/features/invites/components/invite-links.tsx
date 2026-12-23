@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { InviteDuration } from "@/server/domain/invites/invites";
 import { dangerButton, panel, primaryButton, secondaryButton, textInput } from "@/components/ui/styles";
 import { requestApi, workspaceApiPath } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { useAction } from "@/lib/use-action";
 
 export type InviteLinkItem = { id: string; email: string | null; expiresAt: Date | null; active: boolean };
@@ -26,8 +27,7 @@ export function InviteLinks({ slug, links }: { slug: string; links: InviteLinkIt
   // コピーできないブラウザーでも渡せるよう、リンクを画面にも出す。
   async function share(token: string) {
     const url = new URL(`/invite/${token}`, window.location.origin).href;
-    const copied = await navigator.clipboard.writeText(url).then(() => true, () => false);
-    setShown({ url, copied });
+    setShown({ url, copied: await copyText(url) });
   }
 
   return (

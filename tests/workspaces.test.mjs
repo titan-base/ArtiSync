@@ -12,6 +12,7 @@ const { createInviteService } = await import("../src/server/application/invites/
 const { createDocumentService } = await import("../src/server/application/documents/documents.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
 const { detectImageType } = await import("../src/server/domain/images/images.ts");
+const { copyText } = await import("../src/lib/clipboard.ts");
 const { safeNextPath, withNextPath } = await import("../src/lib/next-path.ts");
 hooks.deregister();
 
@@ -265,7 +266,6 @@ test("joining with an addressed invite uses up every link to that address", asyn
   assert.equal((await service.preview(open.token)).status, "signed-out");
 });
 
-test("opening an addressed invite twice at once joins once without an error", async () => {
 test("joining through an open link also uses up links addressed to the new member", async () => {
   const { service, members, requests, links, repository } = setupInvites({ owner: "owner" });
   const addressed = await service.create("owner", "slug", { email: guest.email, duration: "never" });
@@ -287,6 +287,7 @@ test("joining through an open link also uses up links addressed to the new membe
   assert.equal((await service.preview(open.token)).status, "signed-out");
 });
 
+test("opening an addressed invite twice at once joins once without an error", async () => {
   const { service, members, repository } = setupInvites({ owner: "owner" });
   serialize(repository);
   const { token } = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
@@ -524,6 +525,20 @@ test("image types come from the content and SVG is rejected", () => {
   for (const text of ["", "<svg xmlns='http://www.w3.org/2000/svg'/>", "RIFF0000WAVE"]) {
     assert.equal(detectImageType(Buffer.from(text)), undefined);
   }
+});
+
+test("copying reports failure instead of throwing where the clipboard is missing or refused", async (context) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  context.after(() => previous ? Object.defineProperty(globalThis, "navigator", previous) : delete globalThis.navigator);
+  const copyWith = (clipboard) => {
+    Object.defineProperty(globalThis, "navigator", { value: { clipboard }, configurable: true });
+    return copyText("link");
+  };
+  assert.equal(await copyWith(undefined), false);
+  assert.equal(await copyWith({ writeText: async () => { throw new Error("denied"); } }), false);
+  const copied = [];
+  assert.equal(await copyWith({ writeText: async (text) => { copied.push(text); } }), true);
+  assert.deepEqual(copied, ["link"]);
 });
 
 test("login return paths stay on this site", () => {
