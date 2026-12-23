@@ -1,0 +1,73 @@
+# GitHub Actions上に表示されるワークフロー名
+name: Deploy production
+
+on:
+  # 他のワークフローから呼び出し可能にする
+  workflow_call:
+    # 呼び出し元から受け取るリリース情報
+    inputs:
+      # デプロイ対象のアプリケーションイメージを一意に識別する値
+      app_digest:
+        description: "アプリケーションイメージのdigest"
+        required: true
+        type: string
+
+      # DBマイグレーション用イメージを一意に識別する値
+      migrate_digest:
+        description: "マイグレーションイメージのdigest"
+        required: true
+        type: string
+
+      # デプロイ対象のソースコードのバージョンを識別する値
+      release_sha:
+        description: "リリース対象のコミットSHA"
+        required: true
+        type: string
+
+# 現時点ではGitHub APIへのアクセスが不要なため、
+# GITHUB_TOKENに権限を付与しない
+permissions: {}
+
+jobs:
+  # 本番デプロイ前にリリース情報の形式を検証する
+  validate-release:
+    # GitHubが提供するUbuntu環境で実行する
+    runs-on: ubuntu-latest
+
+    # 入力値をシェルスクリプトに直接展開せず、
+    # 環境変数を経由して渡すことでスクリプトインジェクションを防ぐ
+    env:
+      APP_DIGEST: ${{ inputs.app_digest }}
+      MIGRATE_DIGEST: ${{ inputs.migrate_digest }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+
+    steps:
+      - name: Validate release information
+        shell: bash
+        run: |
+          # コマンドの失敗・未定義変数の参照・パイプ内の失敗を検出する
+          set -euo pipefail
+
+          # アプリケーションイメージのdigestを検証する
+          # sha256: に続く64桁の小文字16進数のみ許可する
+          if [[ ! "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid application image digest"
+            exit 1
+          fi
+
+          # マイグレーションイメージのdigestを検証する
+          # sha256: に続く64桁の小文字16進数のみ許可する
+          if [[ ! "$MIGRATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid migration image digest"
+            exit 1
+          fi
+
+          # リリース対象のコミットSHAを検証する
+          # Gitの完全なコミットSHA（40桁の小文字16進数）のみ許可する
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid release SHA"
+            exit 1
+          fi
+
+          # すべての入力値が正常な形式であることを確認
+          echo "Release information validated successfully."
