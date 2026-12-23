@@ -6,7 +6,7 @@ import { passkey } from "@better-auth/passkey";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { db } from "@/db";
 import { ensurePersonalWorkspace } from "../workspaces/personal-workspace";
-import { organizationPlugin } from "./organization";
+import { membershipLimit, organizationPlugin } from "./organization";
 
 function oauthCredentials(clientId?: string, clientSecret?: string) {
   return clientId && clientSecret ? { clientId, clientSecret, disableImplicitSignUp: true } : undefined;
@@ -20,6 +20,8 @@ export const enabledProviders = { google: Boolean(google), github: Boolean(githu
 export const auth = betterAuth({
   // チームの削除などで、途中まで消えた状態を残さない。
   database: drizzleAdapter(db, { provider: "pg", transaction: true }),
+  // プラグインは件数を指定せずにメンバーを読み、owner を数える。既定の 100 件では、残りの owner を見落とす。
+  advanced: { database: { defaultFindManyLimit: membershipLimit } },
   // 描画時の GET は読み取りにし、更新は Cookie を受け取れるクライアントに任せる。
   session: { deferSessionRefresh: true },
   emailAndPassword: { enabled: false },

@@ -11,11 +11,13 @@ function rejectPersonal(workspace: Record<string, unknown>) {
   if (workspace.kind !== "team") throw new APIError("FORBIDDEN", { message: "Personal workspaces cannot be changed" });
 }
 
+// 指定しないと 100 人で止まる。
+export const membershipLimit = 100_000;
+
 // チーム・メンバー・ロールの管理をプラグインに任せ、アプリの決まりに合わない操作をフックで止める。
 export const organizationPlugin = organization({
   roles: { owner: ownerAc, admin: adminAc, member: memberAc, observer },
-  // 指定しないと 100 人で止まる。
-  membershipLimit: 100_000,
+  membershipLimit,
   schema: {
     organization: {
       additionalFields: {
