@@ -381,6 +381,33 @@ test("opening an invite as a member keeps the current role", async () => {
   assert.equal(members.get("guest"), "observer");
 });
 
+test("reopening a used invite still leads its new member to the team", async () => {
+  const { service, links } = setupInvites({ owner: "owner" });
+  const { token } = await service.create("owner", "slug", { email: guest.email, duration: "7d" });
+  await service.accept(token, guest);
+  assert.ok(links[0].revokedAt);
+  assert.deepEqual(await service.preview(token, guest), { status: "member", slug: "slug" });
+  assert.deepEqual(await service.accept(token, guest), { status: "joined", slug: "slug" });
+  assert.equal((await service.preview(token)).status, "invalid");
+  assert.equal((await service.preview(token, { ...guest, id: "other" })).status, "invalid");
+});
+
+test("a join request stays pending after its link expires or is revoked", async () => {
+  for (const end of [({ advance }) => advance(7 * day), ({ service }) => service.revoke("owner", "slug", "0")]) {
+    const invites = setupInvites({ owner: "owner" });
+    const { service } = invites;
+    const { token } = await service.create("owner", "slug", { duration: "7d" });
+    await service.accept(token, guest);
+    await end(invites);
+    assert.equal((await service.preview(token, guest)).status, "pending");
+    assert.deepEqual(await service.accept(token, guest), { status: "pending" });
+    // 却下されたあとは、使えなくなったリンクで申請し直せない。
+    await service.rejectRequest("owner", "slug", "guest");
+    assert.equal((await service.preview(token, guest)).status, "invalid");
+    await rejects(service.accept(token, guest), "not-found");
+  }
+});
+
 test("expired and revoked invite links stop working", async () => {
   const { service, advance } = setupInvites({ owner: "owner" });
   const week = await service.create("owner", "slug", { duration: "7d" });

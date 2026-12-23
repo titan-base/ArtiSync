@@ -15,15 +15,20 @@ export function createInviteService({ repository, workspaces, cipher, access, no
   access: WorkspaceAccess;
   now?: () => Date;
 }) {
-  async function findActive(token: string) {
-    const invite = await repository.findByTokenHash(hashToken(token));
-    return invite && isInviteActive(invite.link, now()) ? invite : undefined;
+  const find = (token: string) => repository.findByTokenHash(hashToken(token));
+  type Invite = Awaited<ReturnType<typeof find>>;
+
+  function requireActive(invite: Invite) {
+    if (!invite || !isInviteActive(invite.link, now())) {
+      throw new OperationError("not-found", "この招待リンクは使えません。期限が切れたか、取り消されています。");
+    }
+    return invite;
   }
 
-  async function requireActive(token: string) {
-    const invite = await findActive(token);
-    if (!invite) throw new OperationError("not-found", "この招待リンクは使えません。期限が切れたか、取り消されています。");
-    return invite;
+  // すでに参加・申請した人の状態。使い終わったリンクを開き直した人にも伝えるため、リンクの期限や取り消しより先に確かめる。
+  async function findProgress({ link, workspace }: NonNullable<Invite>, user: InviteUser) {
+    if (await workspaces.findMembership(user.id, workspace.slug)) return "member";
+    if (link.email === null && await repository.hasRequest(workspace.id, user.id)) return "pending";
   }
 
   return {
@@ -97,21 +102,26 @@ export function createInviteService({ repository, workspaces, cipher, access, no
 
     // 招待画面に出す内容。未ログインの人にも見せるので、チーム名と承認の要否だけを返す。
     async preview(token: string, user?: InviteUser) {
-      const invite = await findActive(token);
+      const invite = await find(token);
       if (!invite) return { status: "invalid" as const };
       const { link, workspace } = invite;
       const details = { workspaceName: workspace.name, requiresApproval: link.email === null };
+      const progress = user && await findProgress(invite, user);
+      if (progress === "member") return { status: "member" as const, slug: workspace.slug };
+      if (progress === "pending") return { status: "pending" as const, ...details };
+      if (!isInviteActive(link, now())) return { status: "invalid" as const };
       if (!user) return { status: "signed-out" as const, ...details };
-      if (await workspaces.findMembership(user.id, workspace.slug)) return { status: "member" as const, slug: workspace.slug };
       if (!canUseInvite(link, user)) return { status: "wrong-account" as const, ...details };
-      if (link.email === null && await repository.hasRequest(workspace.id, user.id)) return { status: "pending" as const, ...details };
       return { status: "ready" as const, ...details };
     },
 
     async accept(token: string, user: InviteUser) {
-      const { link, workspace } = await requireActive(token);
+      const invite = await find(token);
+      const progress = invite && await findProgress(invite, user);
       // すでにメンバーの人のロールは変えない。
-      if (await workspaces.findMembership(user.id, workspace.slug)) return { status: "joined" as const, slug: workspace.slug };
+      if (invite && progress === "member") return { status: "joined" as const, slug: invite.workspace.slug };
+      if (progress === "pending") return { status: "pending" as const };
+      const { link, workspace } = requireActive(invite);
       if (!canUseInvite(link, user)) throw new OperationError("forbidden", "このアカウントでは参加できません。");
       const { email } = link;
       if (email === null) {
@@ -122,7 +132,7 @@ export function createInviteService({ repository, workspaces, cipher, access, no
         // 同時に 2 回開いた場合は、先の 1 回で参加できている。
         if (await workspaces.findMembership(user.id, workspace.slug)) return;
         // 順番を待つ間に、リンクが取り消されていることがある。
-        await requireActive(token);
+        requireActive(await find(token));
         await workspaces.addMember(workspace.id, user.id, "member");
         await repository.deleteRequest(workspace.id, user.id);
         // 外されたあとに同じリンクで戻れないよう、使い終わったリンクを残さない。
