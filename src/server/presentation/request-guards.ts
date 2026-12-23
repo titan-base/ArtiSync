@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { OperationError, type Actor, type OperationErrorKind } from "../application/workspaces/workspaces";
 
@@ -77,6 +78,10 @@ const statuses = { "not-found": 404, forbidden: 403, conflict: 409, invalid: 400
 // application 層が投げた失敗を、理由付きの応答に変える。
 export function handleOperationError(error: Error, c: Context) {
   if (error instanceof OperationError) return c.json({ error: error.message }, statuses[error.kind]);
+  // 壊れた JSON など、Hono が受け付けなかったリクエスト。サーバーの障害としては扱わない。
+  if (error instanceof HTTPException && error.status < 500) {
+    return c.json({ error: "リクエストの形式が正しくありません。" }, error.status);
+  }
   console.error("Request failed", error);
   return c.json({ error: "操作を完了できませんでした。もう一度お試しください。" }, 500);
 }

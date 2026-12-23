@@ -185,6 +185,18 @@ test("JSON routes reject non-JSON requests including an empty trash restore", as
   assert.equal(response.status, 200);
 });
 
+test("malformed JSON is the client's mistake while an unexpected failure is a server error", async (context) => {
+  const log = context.mock.method(console, "error", () => {});
+  const request = testRoutes({ loadContents: async () => { throw new Error("database is down"); } });
+  const post = (body) => request("/contents", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  const malformed = await post("{bad");
+  assert.equal(malformed.status, 400);
+  assert.equal(typeof (await malformed.json()).error, "string");
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal((await post(JSON.stringify({ ids: [id] }))).status, 500);
+  assert.equal(log.mock.callCount(), 1);
+});
+
 test("oversized JSON is rejected before parsing with or without Content-Length", async () => {
   const request = testRoutes();
   const body = "x".repeat(2 * 1024 * 1024 + 1);
