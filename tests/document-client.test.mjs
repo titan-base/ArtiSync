@@ -39,7 +39,7 @@ const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStora
 hooks.deregister();
 const documentRequest = createDocumentRequest("/api/documents");
 
-test("observers can read and discard a kept draft but not save it", () => {
+test("a kept draft can be read and discarded even when it cannot be saved", () => {
   const record = { key: "drafts/a/session", value: "", changedAt: 0, draft: { title: "Draft", body: "kept text", revision: 1 } };
   const saved = { id: "a", title: "Saved", body: "saved text", revision: 1 };
   const findSelect = (node) => {
@@ -54,12 +54,17 @@ test("observers can read and discard a kept draft but not save it", () => {
     if (!select.props.value) select.props.onChange({ target: { value: record.key } });
     return tree;
   }
-  const render = (onRecover) => renderToStaticMarkup(createElement(Selected, { saved, records: [record], onRecover, onDiscard() {} }));
+  const render = (onRecover, current = saved) => renderToStaticMarkup(createElement(Selected, { saved: current, records: [record], onRecover, onDiscard() {} }));
   const readOnly = render();
   assert.match(readOnly, /kept text/);
   assert.match(readOnly, /この下書きを破棄/);
   assert.doesNotMatch(readOnly, /復元して保存/);
   assert.match(render(() => {}), /復元して保存/);
+  // 文書が削除されていれば、比べる相手も保存先もない。下書きの確認と破棄だけができる。
+  const missing = render(() => {}, null);
+  assert.match(missing, /kept text/);
+  assert.match(missing, /この下書きを破棄/);
+  assert.doesNotMatch(missing, /復元して保存|保存済み|閲覧のみ/);
 });
 
 test("selecting the right document in either pane preserves the split", () => {

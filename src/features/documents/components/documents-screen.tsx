@@ -211,6 +211,9 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
     locate: (projectId) => ({ request: createDocumentRequest(documentsApiPath(workspace.slug, projectId)), path: documentsPath(projectId) }),
   });
   const movedAway = Object.entries(moves).filter(([, move]) => move.project.id !== project.id);
+  // 一覧から消えた文書に残っている下書き。移動先が分かっているものは movedAway で知らせる。
+  const missingDrafts = Object.entries(recoveryOptions).filter(([id, records]) => records.length > 0 &&
+    !entries.some((item) => item.id === id) && !movedAway.some(([movedId]) => movedId === id));
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const projectPanel = sideView === "tags" || sideView === "properties";
   const needsWorkspaceBodies = bodySearching || (sideOpen !== false && (sideView === "backlinks" || projectPanel) && Boolean(sideEntry));
@@ -463,6 +466,14 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
           </>}
         </p>;
       })}
+      {missingDrafts.length > 0 && <div className="max-h-[50dvh] shrink-0 overflow-y-auto border-b border-amber-200">
+        {missingDrafts.map(([id, records]) => <div key={id}>
+          <p role="status" className="px-4 pt-3 text-sm text-amber-900">
+            「{records[0].draft.title.trim() || "無題"}」は削除または移動されたため、編集内容を保存できませんでした。必要な内容は、破棄する前にコピーしてください。文書が復元されれば、その文書の画面で下書きを復旧できます。
+          </p>
+          <DocumentRecovery records={records} onDiscard={(record) => removeRecovery(id, record)} />
+        </div>)}
+      </div>}
       {placementTarget && <div className="mx-auto max-w-lg px-4 pt-4">
         <DocumentPlacementForm key={placementTarget.item.id} target={placementTarget} folders={folders} entries={entries} project={project} projects={projects}
           onSubmit={(placement) => place(placementTarget.kind, placementTarget.item.id, placement)}

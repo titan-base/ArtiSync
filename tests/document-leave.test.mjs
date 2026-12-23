@@ -324,6 +324,7 @@ test("a rejected save after a move is set aside and forgotten once resolved else
   window.dispatchEvent(new Event("storage"));
   await settle();
   assert.deepEqual(screen.current.moves, {});
+  assert.deepEqual(screen.current.recoveryOptions.a, []);
 });
 
 test("a moved draft resolved in its new project leaves nothing behind on return", async (context) => {
@@ -352,6 +353,73 @@ test("a moved draft interrupted offline waits for the connection instead of bein
   assert.equal(movedRequest.mock.callCount(), 2);
   assert.deepEqual(screen.current.drafts, {});
   assert.equal(screen.current.moves.a.record, undefined);
+});
+
+// 別の人が文書を削除し、保存が 404 で止まった画面。
+async function mountDeleted(context) {
+  const request = context.mock.fn(async () => { throw new DocumentRequestError(404, "missing"); });
+  const mounted = await mountDrafts(context, request);
+  await mounted.edit("mine");
+  await mounted.screen.current.save("a");
+  await settle();
+  const { state, screen } = mounted;
+  const entries = state.entries;
+  const setEntries = async (next) => { state.entries = next; screen.render(); await settle(); };
+  return { ...mounted, request, leaveList: () => setEntries([]), restore: () => setEntries(entries) };
+}
+
+test("a draft of a document deleted by someone else stays readable and recoverable", async (context) => {
+  const { screen, stored, request, leaveList, restore } = await mountDeleted(context);
+  // 一覧に残っている間は、編集中の内容をそのまま表示する。
+  assert.equal(screen.current.drafts.a.body, "mine");
+  await leaveList();
+  assert.deepEqual([screen.current.drafts, screen.current.errors, screen.current.moves], [{}, {}, {}]);
+  const [record, ...others] = screen.current.recoveryOptions.a;
+  assert.equal(record.draft.body, "mine");
+  assert.equal(others.length, 0);
+  assert.deepEqual([...stored], [[record.key, record.value]]);
+  await restore();
+  assert.deepEqual(screen.current.recoveryOptions.a.map(({ key }) => key), [record.key]);
+  request.mock.mockImplementation(async (path, options) => saved(options, 2));
+  screen.current.recover("a", record, 1);
+  await settle();
+  await screen.current.save("a");
+  await settle();
+  assert.equal(JSON.parse(request.mock.calls.at(-1).arguments[1].body).body, "mine");
+  assert.deepEqual(screen.current.drafts, {});
+  assert.equal(stored.size, 0);
+});
+
+test("a kept draft of a deleted document disappears once another tab discards it", async (context) => {
+  const { screen, stored, leaveList } = await mountDeleted(context);
+  await leaveList();
+  assert.equal(screen.current.recoveryOptions.a.length, 1);
+  stored.clear();
+  window.dispatchEvent(new Event("storage"));
+  await settle();
+  assert.deepEqual(screen.current.recoveryOptions.a, []);
+});
+
+test("opening a project finds drafts of its missing documents but not those of other projects", async (context) => {
+  let screen;
+  context.after(() => screen?.hide());
+  const stored = browser(context);
+  const keep = (id, project) => stored.set(`artisync:document-draft:user:${id}/tab`, JSON.stringify({
+    draft: { title: id, body: "kept", revision: 1 }, changedAt: 1, path: `/w/team/p/${project}/documents`,
+  }));
+  keep("deleted", "a");
+  keep("elsewhere", "b");
+  const entries = [], locked = new Set(), update = () => {};
+  screen = mount(() => useDocumentDrafts(async () => {}, "user", "/w/team/p/a/documents", "", locked, update, entries,
+    { readOnly: false, locate: noMove }));
+  await settle();
+  assert.deepEqual(Object.keys(screen.current.recoveryOptions), ["deleted"]);
+  const [record] = screen.current.recoveryOptions.deleted;
+  assert.equal(record.draft.body, "kept");
+  screen.current.removeRecovery("deleted", record);
+  await settle();
+  assert.deepEqual(screen.current.recoveryOptions.deleted, []);
+  assert.deepEqual([...stored.keys()], ["artisync:document-draft:user:elsewhere/tab"]);
 });
 
 test("returning to the screen refreshes the list but the first visit does not", async (context) => {

@@ -22,7 +22,8 @@ export function tryPurgeDocumentDrafts(ownerId: string, id: string) {
 
 type Draft = DocumentContent & { revision: number };
 type SaveAttempt = DocumentContent & { baseRevision: number; requestId: string };
-export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt };
+// path は、下書きを書いた文書画面のパス。
+export type RecoveryRecord = { key: string; value: string; changedAt: number; draft: Draft; attempt?: SaveAttempt; path?: string };
 // 文書を保存する先。path は下書きと一緒に覚えておく、文書画面のパス。
 export type DocumentLocation = { request: DocumentRequest; path: string };
 // record は、移動先に保存できず復旧用に残した下書き。
@@ -36,12 +37,12 @@ function readRecoveryRecord(key: string): RecoveryRecord | undefined {
   const value = readDocumentDraft(key);
   if (!value) return;
   try {
-    const { draft, changedAt, attempt } = JSON.parse(value);
+    const { draft, changedAt, attempt, path } = JSON.parse(value);
     if (typeof draft?.title !== "string" || typeof draft?.body !== "string" ||
         !Number.isSafeInteger(draft.revision) || draft.revision <= 0 || !Number.isFinite(changedAt)) return;
     const savedAttempt = typeof attempt?.requestId === "string" && attempt.baseRevision === draft.revision &&
       typeof attempt.title === "string" && typeof attempt.body === "string" ? attempt as SaveAttempt : undefined;
-    return { key, value, changedAt, draft, attempt: savedAttempt };
+    return { key, value, changedAt, draft, attempt: savedAttempt, path: typeof path === "string" ? path : undefined };
   } catch {
     return;
   }
@@ -53,6 +54,15 @@ function isStoredRecord({ key, value }: RecoveryRecord) {
     return readDocumentDraft(key) === value;
   } catch {
     return true;
+  }
+}
+
+// 下書きがほかの画面で片付けられ、もう残っていないか。確かめられないときは残っているとみなす。
+function isRemovedRecord({ key }: RecoveryRecord) {
+  try {
+    return readDocumentDraft(key) === null;
+  } catch {
+    return false;
   }
 }
 
@@ -111,7 +121,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
   const [recoveryOptions, setRecoveryOptions] = useState<Record<string, RecoveryRecord[]>>({});
   // 下書きを保存するキーの末尾。復旧用に移した記録を上書きしないよう、文書ごとに持つ。
   const writers = useRef(new Map<string, string>());
-  const scannedIds = useRef(new Set<string>());
+  const scannedIds = useRef<ReadonlySet<string> | undefined>(undefined);
   const storagePrefix = documentDraftStoragePrefix(ownerId);
   const signedOut = useRef(false);
   const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
@@ -158,28 +168,31 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       if (canceled) return;
       const recovered: Record<string, RecoveryRecord[]> = {};
       const ids = new Set(documentKey ? documentKey.split(",") : []);
-      const allowed = new Set([...ids].filter((id) => !scannedIds.current.has(id)));
+      const scanned = scannedIds.current;
+      const allowed = new Set([...ids].filter((id) => !scanned?.has(id)));
       scannedIds.current = ids;
       try {
-        for (const key of allowed.size ? documentDraftKeys(ownerId, true) : []) {
+        for (const key of allowed.size || !scanned ? documentDraftKeys(ownerId, true) : []) {
           const id = key.slice(storagePrefix.length).split("/")[0];
-          if (!allowed.has(id) || key === recoveryRecords.current.get(id)?.key) continue;
+          // 画面を開いたときは、このプロジェクトで書いたあと一覧から消えた文書の下書きも拾う。
+          const missing = !scanned && !ids.has(id);
+          if (!allowed.has(id) && !missing || key === recoveryRecords.current.get(id)?.key) continue;
           const record = readRecoveryRecord(key);
-          if (record) (recovered[id] ??= []).push(record);
+          if (record && (!missing || record.path === path)) (recovered[id] ??= []).push(record);
         }
       } catch {
         setRecoveryError(true);
       }
       for (const options of Object.values(recovered)) options.sort((a, b) => b.changedAt - a.changedAt);
       setRecoveryOptions((previous) => {
-        const next = { ...previous };
+        const next = { ...previous, ...recovered };
         for (const id of allowed) next[id] = recovered[id] ?? [];
         return next;
       });
       setReady(true);
     });
     return () => { canceled = true; };
-  }, [documentKey, ownerId, storagePrefix]);
+  }, [documentKey, ownerId, storagePrefix, path]);
 
   const writeDraft = useCallback((id: string, draft: Draft) => {
     if (signedOut.current) return;
@@ -459,8 +472,8 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     setConflicts(remove);
   }
 
-  // 別のプロジェクトへ移されて一覧から消え、移動先への保存も止まった文書。この画面にはもう解決する場所がない。
-  const strandedKey = Object.keys(drafts).filter((id) => moves[id] && (conflicts[id] || errors[id]) &&
+  // 削除や別のプロジェクトへの移動で一覧から消え、保存も止まった文書。この画面にはもう解決する場所がない。
+  const strandedKey = Object.keys(drafts).filter((id) => (conflicts[id] || errors[id]) &&
     !savingIds.has(id) && !entries.some((entry) => entry.id === id)).join(",");
 
   // この画面で保存できなくなった下書きを、確認と破棄ができるよう復旧用の下書きへ移す。
@@ -473,7 +486,7 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
       if (!readOnly && !conflicts[id] && attempts.current.has(id) && !navigator.onLine) continue;
       const record = recoveryRecords.current.get(id);
       if (!record) continue;
-      // 移動先の画面で先に復旧か破棄を済ませていれば、記録も知らせも残さない。
+      // 移動先や別のタブで先に復旧か破棄を済ませていれば、記録も知らせも残さない。
       const resolved = !readOnly && !isStoredRecord(record);
       // 先に外しておき、下書きを片付ける effect に保存済みの記録を消させない。
       recoveryRecords.current.delete(id);
@@ -496,15 +509,20 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     if (ready && hasDrafts && (readOnly ? !savingIds.size : strandedKey)) queueMicrotask(setAsideDrafts);
   }, [readOnly, ready, hasDrafts, savingIds, strandedKey]);
 
-  // 復旧用に残した下書きが移動先や別のタブで片付いたら、「保存できていません」の知らせも消す。
+  // 復旧用に残した下書きが移動先や別のタブで片付いたら、下書きの表示と「保存できていません」の知らせも消す。
   useEffect(() => {
-    const forgetResolvedMoves = () => setMoves((previous) => {
-      const remaining = Object.entries(previous).filter(([, { record }]) => !record || isStoredRecord(record));
-      return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
-    });
-    queueMicrotask(forgetResolvedMoves);
-    window.addEventListener("storage", forgetResolvedMoves);
-    return () => window.removeEventListener("storage", forgetResolvedMoves);
+    const forgetResolved = () => {
+      setMoves((previous) => {
+        const remaining = Object.entries(previous).filter(([, { record }]) => !record || isStoredRecord(record));
+        return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
+      });
+      setRecoveryOptions((previous) => Object.values(previous).some((records) => records.some(isRemovedRecord))
+        ? Object.fromEntries(Object.entries(previous).map(([id, records]) => [id, records.filter((record) => !isRemovedRecord(record))]))
+        : previous);
+    };
+    queueMicrotask(forgetResolved);
+    window.addEventListener("storage", forgetResolved);
+    return () => window.removeEventListener("storage", forgetResolved);
   }, []);
 
   function purgeDrafts(id: string) {
