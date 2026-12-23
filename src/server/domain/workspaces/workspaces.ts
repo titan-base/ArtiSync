@@ -62,6 +62,6 @@ export interface WorkspaceRepository {
   addMember(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
   // 相手を owner に、自分を admin にする。どちらか片方だけが変わることはない。
   transferOwnership(workspaceId: string, fromMemberId: string, toMemberId: string): Promise<boolean>;
-  // 同じワークスペースのメンバー変更を 1 件ずつ行う。
+  // 同じワークスペースのメンバー変更、アイコンの保存、チームの削除を 1 件ずつ行う。
   exclusively<T>(workspaceId: string, work: () => Promise<T>): Promise<T>;
 }

@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { detectImageType, maxImageBytes, type ImageRepository, type ImageStorage } from "../../domain/images/images";
 import { OperationError } from "../../domain/workspaces/errors";
+import type { WorkspaceRepository } from "../../domain/workspaces/workspaces";
 import type { WorkspaceAccess } from "../workspaces/access";
 
 export { maxImageBytes } from "../../domain/images/images";
 
-export function createImageService(repository: ImageRepository, storage: ImageStorage, access: WorkspaceAccess) {
+export function createImageService({ repository, storage, workspaces, access }: {
+  repository: ImageRepository;
+  storage: ImageStorage;
+  workspaces: Pick<WorkspaceRepository, "exclusively">;
+  access: WorkspaceAccess;
+}) {
   // 消せなかったファイルは参照されないだけなので、操作は失敗にしない。
   async function discard(id: string | null) {
     if (id) await storage.remove(id).catch((error: unknown) => console.error("Failed to remove an image", error));
@@ -27,7 +33,11 @@ export function createImageService(repository: ImageRepository, storage: ImageSt
       const image = { id: randomUUID(), contentType };
       await storage.put(image.id, bytes);
       try {
-        await discard(await repository.replaceIcon(workspace.id, image));
+        await discard(await workspaces.exclusively(workspace.id, async () => {
+          // 順番を待つ間に、チームが削除されたり権限を失ったりしていることがある。
+          await access.manageTeam(userId, slug);
+          return repository.replaceIcon(workspace.id, image);
+        }));
       } catch (error) {
         await discard(image.id);
         throw error;

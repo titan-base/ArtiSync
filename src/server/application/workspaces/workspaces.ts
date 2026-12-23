@@ -55,10 +55,15 @@ export function createWorkspaceService({ repository, access, invites, images, st
     },
 
     async deleteTeam(actor: Actor, slug: string, confirmation: string) {
-      const { workspace } = await access.manageTeam(actor.userId, slug, isOwner);
-      if (confirmation !== workspace.name) throw new OperationError("invalid", "チーム名が一致しません。");
-      const imageIds = await images.listIds(workspace.id);
-      await repository.deleteTeam(actor, workspace.id);
+      const { workspace: { id: workspaceId } } = await access.manageTeam(actor.userId, slug, isOwner);
+      // 画像の一覧を取ってから消すまでの間に、新しいアイコンが保存されないようにする。
+      const imageIds = await repository.exclusively(workspaceId, async () => {
+        const { workspace } = await access.manageTeam(actor.userId, slug, isOwner);
+        if (confirmation !== workspace.name) throw new OperationError("invalid", "チーム名が一致しません。");
+        const ids = await images.listIds(workspaceId);
+        await repository.deleteTeam(actor, workspaceId);
+        return ids;
+      });
       // 行はもう消えているので、ファイルを消せなくても削除は成功として扱う。
       for (const id of imageIds) {
         await storage.remove(id).catch((error: unknown) => console.error("Failed to remove a team image", error));

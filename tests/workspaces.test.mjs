@@ -7,6 +7,7 @@ const hooks = registerTypeScriptHooks();
 const { createWorkspaceAccess } = await import("../src/server/application/workspaces/access.ts");
 const { createWorkspaceService } = await import("../src/server/application/workspaces/workspaces.ts");
 const { createProjectService } = await import("../src/server/application/projects/projects.ts");
+const { createImageService } = await import("../src/server/application/images/images.ts");
 const { createInviteService } = await import("../src/server/application/invites/invites.ts");
 const { createDocumentService } = await import("../src/server/application/documents/documents.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
@@ -131,6 +132,36 @@ test("deleting a team needs an owner and the exact team name", async () => {
   assert.deepEqual(deleted, []);
   await service.deleteTeam(actor("owner"), "slug", "Team");
   assert.deepEqual(deleted, ["workspace"]);
+});
+
+test("an icon saved while the team is being deleted leaves no file behind", async () => {
+  for (const deleteFirst of [true, false]) {
+    const { workspace, members, repository, access } = setup({ owner: "owner" });
+    serialize(repository);
+    const files = new Set();
+    const rows = new Set();
+    let saving;
+    const saveStarted = new Promise((resolve) => { saving = resolve; });
+    const storage = { put: async (id) => { files.add(id); }, remove: async (id) => { files.delete(id); } };
+    const imageRepository = {
+      // 一覧を取ったあとに保存が割り込める間を空ける。
+      listIds: async () => { const ids = [...rows]; await new Promise(setImmediate); return ids; },
+      replaceIcon: async (_workspace, image) => { saving(); await new Promise(setImmediate); rows.add(image.id); return null; },
+    };
+    repository.deleteTeam = async () => { members.clear(); rows.clear(); };
+    const service = createWorkspaceService({ repository, access, invites: {}, images: imageRepository, storage });
+    const icons = createImageService({ repository: imageRepository, storage, workspaces: repository, access });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const remove = () => service.deleteTeam(actor("owner"), workspace.slug, workspace.name);
+    const save = () => icons.setTeamIcon("owner", workspace.slug, png);
+    if (deleteFirst) await Promise.all([remove(), rejects(save(), "not-found")]);
+    else {
+      const saved = save();
+      await saveStarted;
+      await Promise.all([saved, remove()]);
+    }
+    assert.equal(files.size, 0);
+  }
 });
 
 test("only managers see member email addresses", async () => {

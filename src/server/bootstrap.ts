@@ -31,7 +31,7 @@ export const workspaceService = createWorkspaceService({
 export const projectService = createProjectService(projectRepository, workspaceAccess);
 export const documentService = createDocumentService(documentRepository, workspaceAccess, projectRepository);
 export const inviteService = createInviteService({ repository: invites, workspaces, cipher: inviteTokenCipher, access: workspaceAccess });
-const imageService = createImageService(imageRepository, imageStorage, workspaceAccess);
+const imageService = createImageService({ repository: imageRepository, storage: imageStorage, workspaces, access: workspaceAccess });
 
 // API のルーティングと Better Auth の実装を結び付ける。
 export const app = createApp(auth.handler, {
