@@ -32,11 +32,35 @@ const { DocumentEditor } = await import("../src/features/documents/components/do
 const { historyRecordResult, resolveHistoryComparison } = await import("../src/features/documents/components/document-history.tsx");
 const { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, selectTab, setReading, togglePin } = await import("../src/features/documents/navigation/document-pane-state.ts");
 const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
+const { DocumentRecovery } = await import("../src/features/documents/components/document-recovery.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
 const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
 const documentRequest = createDocumentRequest("/api/documents");
+
+test("observers can read and discard a kept draft but not save it", () => {
+  const record = { key: "drafts/a/session", value: "", changedAt: 0, draft: { title: "Draft", body: "kept text", revision: 1 } };
+  const saved = { id: "a", title: "Saved", body: "saved text", revision: 1 };
+  const findSelect = (node) => {
+    if (!isValidElement(node)) return;
+    if (node.type === "select") return node;
+    return Children.toArray(node.props.children).map(findSelect).find(Boolean);
+  };
+  // 下書きを選んだあとの表示を確かめる。
+  function Selected(props) {
+    const tree = DocumentRecovery(props);
+    const select = findSelect(tree);
+    if (!select.props.value) select.props.onChange({ target: { value: record.key } });
+    return tree;
+  }
+  const render = (onRecover) => renderToStaticMarkup(createElement(Selected, { saved, records: [record], onRecover, onDiscard() {} }));
+  const readOnly = render();
+  assert.match(readOnly, /kept text/);
+  assert.match(readOnly, /この下書きを破棄/);
+  assert.doesNotMatch(readOnly, /復元して保存/);
+  assert.match(render(() => {}), /復元して保存/);
+});
 
 test("selecting the right document in either pane preserves the split", () => {
   const panes = { left: selectTab(emptyTabs, "a"), right: selectTab(emptyTabs, "b") };

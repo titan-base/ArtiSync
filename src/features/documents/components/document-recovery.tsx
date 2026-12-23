@@ -5,7 +5,8 @@ import type { RecoveryRecord } from "../hooks/use-document-drafts";
 export function DocumentRecovery({ saved, records, onRecover, onDiscard }: {
   saved: DocumentEntry;
   records: readonly RecoveryRecord[];
-  onRecover: (record: RecoveryRecord, expectedRevision: number) => void;
+  // 閲覧のみの人には渡さない。下書きの確認と破棄だけができる。
+  onRecover?: (record: RecoveryRecord, expectedRevision: number) => void;
   onDiscard: (record: RecoveryRecord) => void;
 }) {
   const [selected, setSelected] = useState("");
@@ -21,6 +22,7 @@ export function DocumentRecovery({ saved, records, onRecover, onDiscard }: {
           </option>)}
         </select>
       </label>
+      {!onRecover && <p>閲覧のみのため、下書きを文書に保存できません。必要な内容は、破棄する前にコピーしてください。</p>}
       {record && <>
         <div className="grid gap-2 sm:grid-cols-2">
           {[{ label: "保存済み", content: saved }, { label: "下書き", content: record.draft }].map(({ label, content }) => (
@@ -31,7 +33,7 @@ export function DocumentRecovery({ saved, records, onRecover, onDiscard }: {
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded border px-2 py-1" onClick={() => onRecover(record, saved.revision)}>この下書きを復元して保存</button>
+          {onRecover && <button type="button" className="rounded border px-2 py-1" onClick={() => onRecover(record, saved.revision)}>この下書きを復元して保存</button>}
           <button type="button" className="rounded border px-2 py-1 text-rose-700" onClick={() => {
             if (window.confirm("この復旧用の下書きを破棄しますか？")) onDiscard(record);
           }}>この下書きを破棄</button>

@@ -317,9 +317,9 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
       onReadingChange={(reading) => updateTabs(pane, (tabs) => setReading(tabs, target.id, reading))}
       syncError={needsDocumentBody(target) && openLoad.error && <DocumentSyncError error={openLoad.error} retry={openLoad.retry} />}
       readOnly={readOnly} saving={savingIds.has(target.id)} deleting={deletingId === target.id} moving={movingIds.has(target.id)}
-      recovery={!readOnly && !drafts[target.id] && recoveryOptions[target.id]?.length ? (
+      recovery={!drafts[target.id] && recoveryOptions[target.id]?.length ? (
         <DocumentRecovery saved={loadedTarget} records={recoveryOptions[target.id]}
-          onRecover={(record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
+          onRecover={readOnly ? undefined : (record, revision) => recover(target.id, record, revision)} onDiscard={(record) => removeRecovery(target.id, record)} />
       ) : undefined}
       renameRequest={renameRequest?.pane === pane && renameRequest.id === target.id ? renameRequest.version : undefined}
       embedDocuments={embedDocuments}
