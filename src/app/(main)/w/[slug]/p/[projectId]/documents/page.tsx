@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { DocumentsScreen } from "@/features/documents/components/documents-screen";
 import { ProjectTabs } from "@/features/projects/components/project-tabs";
 import { documentService, projectService, workspaceService } from "@/server/bootstrap";
@@ -11,9 +12,15 @@ export default async function DocumentsPage({ params, searchParams }: {
 }) {
   const { slug, projectId } = await params;
   const { document } = await searchParams;
-  const path = `/w/${slug}/p/${projectId}/documents`;
-  const user = await requirePageUser(typeof document === "string" ? `${path}?document=${encodeURIComponent(document)}` : path);
-  const { folders, entries } = await orNotFound(documentService.list({ userId: user.id, slug, projectId }));
+  const pathIn = (id: string) => `/w/${slug}/p/${id}/documents`
+    + (typeof document === "string" ? `?document=${encodeURIComponent(document)}` : "");
+  const user = await requirePageUser(pathIn(projectId));
+  const target = { userId: user.id, slug, projectId };
+  const { folders, entries } = await orNotFound(documentService.list(target));
+  if (typeof document === "string" && !entries.some(({ id }) => id === document)) {
+    const moved = await orNotFound(documentService.findMovedProject(target, document));
+    if (moved) redirect(pathIn(moved.id));
+  }
   const [workspace, projects] = await orNotFound(Promise.all([
     workspaceService.get(user.id, slug), projectService.list(user.id, slug),
   ]));

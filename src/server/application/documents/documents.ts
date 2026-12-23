@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import {
   calculateDocumentMove,
   type DocumentContent,
@@ -39,6 +40,13 @@ export function createDocumentService(repository: DocumentRepository, access: Pi
     listDeleted: async (target: DocumentTarget) => repository.listDeleted(await read(target)),
     listVersions: async (target: DocumentTarget, id: string, before?: number) => repository.listVersions(await read(target), id, before),
     getVersion: async (target: DocumentTarget, id: string, revision: number) => repository.getVersion(await read(target), id, revision),
+    // 前に共有したリンクから開けるよう、別のプロジェクトへ移された文書の今の場所を返す。
+    async findMovedProject(target: DocumentTarget, id: string) {
+      const scope = await read(target);
+      // URL から渡された ID は UUID とは限らない。
+      if (!z.uuid().safeParse(id).success) return undefined;
+      return repository.transaction(scope, (tx) => tx.findMovedProject(id));
+    },
     createFolder: async (target: DocumentTarget, parentId: string | null, name: string) =>
       repository.createFolder(await edit(target), parentId, name),
     renameFolder: async (target: DocumentTarget, id: string, name: string) => repository.renameFolder(await edit(target), id, name),

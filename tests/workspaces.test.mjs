@@ -430,6 +430,21 @@ test("observers read documents but every document mutation is forbidden", async 
   assert.deepEqual(called, []);
 });
 
+test("anyone who can view the workspace can look up where a document moved", async () => {
+  const { access } = setup({ observer: "observer" });
+  const project = { id: "other", name: "Other" };
+  const asked = [];
+  const documents = createDocumentService({
+    transaction: async (scope, work) => work({ findMovedProject: async (id) => { asked.push([scope.projectId, id]); return project; } }),
+  }, access, { find: async (_workspace, id) => ({ id, name: "Project" }) });
+  const target = { userId: "observer", slug: "slug", projectId: "project" };
+  const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
+  assert.deepEqual(await documents.findMovedProject(target, id), project);
+  assert.equal(await documents.findMovedProject(target, "not-a-uuid"), undefined);
+  await rejects(documents.findMovedProject({ ...target, userId: "stranger" }, id), "not-found");
+  assert.deepEqual(asked, [["project", id]]);
+});
+
 test("image types come from the content and SVG is rejected", () => {
   assert.equal(detectImageType(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
   assert.equal(detectImageType(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
