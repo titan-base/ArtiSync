@@ -46,6 +46,26 @@ export function splitMarkdownPreview(body: string) {
   return { properties: properties?.[1], markdown };
 }
 
+// 元の本文の位置が、プレビューに渡す Markdown の何行目になるかを返す。position はブロックの先頭を指す。
+// プレビュー用の書き換えはブロックの中で閉じているので、手前だけを書き換えて行を数えればよい。
+export function previewLineAt(body: string, position: number) {
+  return withPreviewWikiLinks(splitMarkdownPreview(body.slice(0, position)).markdown, true).split(/\r\n|\n|\r/).length;
+}
+
+// 目次やリンクの移動先になるブロックと見出しに、Markdown の行番号を持たせる。
+// unified はオプションの true を undefined に変えるので、オブジェクトで受け取る。
+function markSourceLines({ enabled }: { enabled?: boolean }) {
+  return (tree: Root) => {
+    if (!enabled) return;
+    function visit(node: RootContent, topLevel: boolean) {
+      if (node.type !== "element") return;
+      if (node.position && (topLevel || /^h[1-6]$/.test(node.tagName))) node.properties.dataSourceLine = node.position.start.line;
+      node.children.forEach((child) => visit(child, false));
+    }
+    tree.children.forEach((node) => visit(node, true));
+  };
+}
+
 const wikiPrefix = "artisync-wiki:";
 const calloutMarker = /^\[!([\w-]+)\]([+-]?)[ \t]*([^\n]*)(?:\n|$)/;
 
@@ -86,9 +106,10 @@ function renderCallouts() {
   };
 }
 
-export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
+export function MarkdownPreview({ body, changes, sourceLines, onOpenWiki, embedContext }: {
   body: string;
   changes?: PreviewChanges;
+  sourceLines?: boolean;
   onOpenWiki?: (target: string) => boolean;
   embedContext?: { id: string; title: string; documents: readonly EmbedCandidate[] };
 }) {
@@ -103,7 +124,7 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
       {markdown ? (
         <Markdown
           remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[markdownTableBreaks, renderCallouts, [markPreviewChanges, changes]]}
+          rehypePlugins={[[markSourceLines, { enabled: sourceLines }], markdownTableBreaks, renderCallouts, [markPreviewChanges, changes]]}
           components={{
             p: ({ children, node, ...props }) => {
               const link = node?.children.length === 1 ? node.children[0] : undefined;
@@ -116,11 +137,11 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
                 return <p {...props}>{children}</p>;
               }
               const embedded = resolveEmbed(target, { id: embedContext.id, title: embedContext.title, body }, embedContext.documents);
-              return embedded ? <figure className="border-l-2 border-violet-200 pl-2">
+              return embedded ? <figure data-source-line={node?.properties.dataSourceLine} className="border-l-2 border-violet-200 pl-2">
                 <figcaption className="px-4 text-xs font-medium text-violet-700">{embedded.title}</figcaption>
                 <MarkdownPreview body={embedded.body} onOpenWiki={onOpenWiki &&
                   ((target) => onOpenWiki(embeddedWikiTarget(embedded.title, target)))} />
-              </figure> : <p role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {target}</p>;
+              </figure> : <p data-source-line={node?.properties.dataSourceLine} role="status" className="text-sm text-slate-600">埋め込み先が見つかりませんでした。 {target}</p>;
             },
             a: ({ href, children }) => {
               if (!href || href.startsWith(previewWikiEmbedPrefix)) return <span>{children}</span>;
@@ -136,24 +157,26 @@ export function MarkdownPreview({ body, changes, onOpenWiki, embedContext }: {
               if (typeof heading !== "string") return <blockquote {...props}>{children}</blockquote>;
               const fold = node?.properties.dataCalloutFold;
               const headingChange = node?.position && changes?.lines.has(node.position.start.line) ? changes.kind : undefined;
+              const line = node?.properties.dataSourceLine;
               const className = "my-3 rounded-md border-l-4 border-violet-400 bg-violet-50 px-3 py-2";
-              return fold ? <details className={className} open={fold === "+"}>
+              return fold ? <details data-source-line={line} className={className} open={fold === "+"}>
                 <summary data-markdown-change={headingChange} className="cursor-pointer font-semibold text-violet-800">{heading}</summary>{children}
-              </details> : <aside className={className}>
+              </details> : <aside data-source-line={line} className={className}>
                 <strong data-markdown-change={headingChange} className="text-violet-800">{heading}</strong>{children}
               </aside>;
             },
             img: ({ alt }) => <span>{alt || "画像"}</span>,
-            table: ({ children, node }) => <div className="overflow-x-auto" data-markdown-change={node?.properties.dataMarkdownChange}><table>{children}</table></div>,
+            table: ({ children, node }) => <div className="overflow-x-auto" data-source-line={node?.properties.dataSourceLine} data-markdown-change={node?.properties.dataMarkdownChange}><table>{children}</table></div>,
             code: ({ children, className }) => className?.split(" ").includes("math-inline")
               ? <MathPreview source={String(children)} /> : <code className={className}>{children}</code>,
             pre: ({ children, node, ...props }) => {
               const marker = node?.properties.dataMarkdownChange;
+              const line = node?.properties.dataSourceLine;
               if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
                 const language = children.props.className?.split(" ");
                 const source = String(children.props.children ?? "").trimEnd();
-                if (language?.includes("language-mermaid")) return <div data-markdown-change={marker}><MermaidPreview source={source} /></div>;
-                if (language?.includes("math-display")) return <div data-markdown-change={marker}><MathPreview source={source} block /></div>;
+                if (language?.includes("language-mermaid")) return <div data-source-line={line} data-markdown-change={marker}><MermaidPreview source={source} /></div>;
+                if (language?.includes("math-display")) return <div data-source-line={line} data-markdown-change={marker}><MathPreview source={source} block /></div>;
               }
               return <pre {...props}>{children}</pre>;
             },

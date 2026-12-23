@@ -80,7 +80,7 @@ export function DocumentPane({ readOnly, reading, onReadingChange, entry, syncEr
         )}
         {isReading && <article className="mx-auto w-full max-w-5xl px-5 py-6 sm:px-8">
           <h2 className="px-4 text-2xl font-semibold">{content.title}</h2>
-          <MarkdownPreview body={content.body} embedContext={{ id: entry.id, title: content.title, documents: embedDocuments }}
+          <MarkdownPreview body={content.body} sourceLines={readOnly} embedContext={{ id: entry.id, title: content.title, documents: embedDocuments }}
             onOpenWiki={onOpenWiki} />
         </article>}
         {readOnly && <ReadingPosition body={content.body} headingJump={headingJump} onHeadingJumpConsumed={onHeadingJumpConsumed}

@@ -15,7 +15,7 @@ import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 const hooks = registerTypeScriptHooks();
 
 const { MarkdownProperties } = await import("../src/features/documents/components/markdown-properties.tsx");
-const { MarkdownPreview, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
+const { MarkdownPreview, previewLineAt, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
 const { moveToSkippedLine, typewriterScrolling, typewriterScrollRatio, typewriterScrollTop } = await import("../src/features/documents/components/markdown-live-editor.tsx");
 const { DocumentBacklinks } = await import("../src/features/documents/components/document-backlinks.tsx");
 const { markdownEnhancements } = await import("../src/features/documents/markdown/markdown-enhancements.tsx");
@@ -696,7 +696,7 @@ test("embedded previews retain Wiki navigation and select exact titles", () => {
 
   const outerMarkdown = MarkdownPreview(props).props.children[1];
   const figure = outerMarkdown.props.components.p({
-    node: { children: [{
+    node: { properties: {}, children: [{
       type: "element", tagName: "a", properties: { href: "artisync-embed:" + encodeURIComponent(exact.title) },
     }] },
   });
@@ -707,6 +707,47 @@ test("embedded previews retain Wiki navigation and select exact titles", () => {
   });
   link.props.onClick();
   assert.deepEqual(targets, ["会議.md#見出し"]);
+});
+
+test("reading jumps land on the block at the source position", () => {
+  const body = [
+    "---", "tags: a", "---", "", "%%memo%%", "## 概要", "first", "", "![[Other]]", "", "## 概要", "second", "",
+    "## **重要** な [[点]]", "", "> quote", "> ### 引用の中", "", "段落 ^para", "", "| a |", "| - |", "| b |", "", "^table", "",
+    "```js", "# code", "```", "", "Setext", "===",
+  ].join("\n");
+  const other = { id: "other", title: "Other", body: "## 概要\n\nembedded" };
+  for (const source of [body, body.replaceAll("\n", "\r\n")]) {
+    const html = renderToStaticMarkup(createElement(MarkdownPreview, {
+      body: source, sourceLines: true, embedContext: { id: "a", title: "A", documents: [other] },
+    }));
+    const blocks = [...html.matchAll(/<(\w+)[^>]*? data-source-line="(\d+)"[^>]*>/g)];
+    const land = (position) => {
+      const line = previewLineAt(source, position);
+      const index = blocks.findIndex(([, , value]) => Number(value) >= line);
+      const [, tag] = blocks[index];
+      const text = html.slice(blocks[index].index, blocks[index + 1]?.index).replace(/<[^>]*>/g, "").trim();
+      return `${tag}:${text}`;
+    };
+    const first = source.indexOf("## 概要");
+    assert.equal(land(first), "h2:概要");
+    const headings = blocks.filter(([, tag]) => tag === "h2").map(([, , line]) => Number(line));
+    assert.equal(headings.length, 3);
+    assert.equal(previewLineAt(source, first), headings[0]);
+    assert.equal(previewLineAt(source, source.indexOf("## 概要", first + 1)), headings[1]);
+    assert.match(land(source.indexOf("![[Other]]")), /^figure:Other/);
+    assert.equal(land(source.indexOf("## **重要**")), "h2:重要 な 点");
+    assert.equal(land(source.indexOf("### 引用")), "h3:引用の中");
+    assert.match(land(source.indexOf("Setext")), /^h1:Setext/);
+  }
+  const html = renderToStaticMarkup(createElement(MarkdownPreview, {
+    body, sourceLines: true, embedContext: { id: "a", title: "A", documents: [other] },
+  }));
+  for (const [anchor, tag] of [["^para", "p"], ["^table", "div"]]) {
+    const line = previewLineAt(body, findMarkdownAnchor(body, anchor).from);
+    const target = [...html.matchAll(/<(\w+)[^>]*? data-source-line="(\d+)"/g)].find(([, , value]) => Number(value) >= line);
+    assert.equal(target[1], tag);
+  }
+  assert.doesNotMatch(renderToStaticMarkup(createElement(MarkdownPreview, { body })), /data-source-line/);
 });
 
 test("backlinks use exact and fallback matching across the same title set", () => {
