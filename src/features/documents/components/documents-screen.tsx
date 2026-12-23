@@ -8,6 +8,7 @@ import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentPlacement,
 import { entryPath, folderPath, getFolderSubtreeIds, getFolderTrail } from "../navigation/document-navigation";
 import { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, setReading, togglePin, type Pane, type PaneTabs } from "../navigation/document-pane-state";
 import { createDocumentRequest, documentsApiPath } from "../api/documents-api";
+import { useDocumentAccessRefresh } from "../hooks/use-document-access-refresh";
 import { loadedDocument, needsDocumentBody, useDocumentContents } from "../hooks/use-document-contents";
 import { findMarkdownAnchor, markdownFrontMatter } from "../markdown/markdown-embedded-content";
 import { matchWikiDocuments, wikiEmbedTitles } from "../markdown/markdown-extensions";
@@ -50,6 +51,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   projectTabs?: ReactNode;
 }) {
   const params = useSearchParams();
+  useDocumentAccessRefresh();
   const workspaceHref = `/w/${workspace.slug}`;
   const documentsPath = (projectId: string) => `${workspaceHref}/p/${projectId}/documents`;
   const requestDocuments = useMemo(() => createDocumentRequest(documentsApiPath(workspace.slug, project.id)), [workspace.slug, project.id]);

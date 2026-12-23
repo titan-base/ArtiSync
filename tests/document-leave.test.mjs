@@ -5,15 +5,17 @@ import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
 // Activity は画面を隠すとき、state と ref を残して effect だけを片付ける。その動きを DOM なしで再現する。
 const reactFixture = "data:text/javascript," + encodeURIComponent(`
-  let slots, index, effects, dirty;
+  let slots, index, effects;
   const slot = (create) => slots[index] ? slots[index++] : (slots[index++] = create());
   const changed = (a, b) => !a || !b || a.some((value, i) => !Object.is(value, b[i]));
   export function useState(initial) {
+    // 画面を 2 つ以上マウントしても、state を持つ画面だけを描画し直す。
+    const owner = slots;
     const own = slot(() => {
       const created = { value: typeof initial === "function" ? initial() : initial };
       created.set = (next) => {
         const value = typeof next === "function" ? next(created.value) : next;
-        if (!Object.is(value, created.value)) { created.value = value; dirty(); }
+        if (!Object.is(value, created.value)) { created.value = value; owner.dirty(); }
       };
       return created;
     });
@@ -43,7 +45,7 @@ const reactFixture = "data:text/javascript," + encodeURIComponent(`
     const render = () => {
       let again;
       do {
-        again = false; slots = own; index = 0; effects = []; dirty = () => { again = true; };
+        again = false; slots = own; index = 0; effects = []; own.dirty = () => { again = true; };
         current = hook();
         mounted = effects;
         if (visible) {
@@ -52,7 +54,7 @@ const reactFixture = "data:text/javascript," + encodeURIComponent(`
           for (const effect of stale) { effect.cleanup = effect.run(); effect.active = true; effect.stale = false; }
         }
       } while (again);
-      dirty = () => queueMicrotask(render);
+      own.dirty = () => queueMicrotask(render);
     };
     render();
     return {
@@ -68,21 +70,26 @@ const reactFixture = "data:text/javascript," + encodeURIComponent(`
 `);
 const authFixture = "data:text/javascript," + encodeURIComponent(
   `export const authClient = { useSession: () => ({ isPending: false, error: null, data: { user: { id: "user" } } }) };`);
+const navigationFixture = "data:text/javascript," + encodeURIComponent(
+  `export const router = { refresh() {} }; export const useRouter = () => router;`);
 
 const hookUrl = (name) => new URL(`../src/features/documents/hooks/${name}.ts`, import.meta.url).href;
-const isolated = new Map(["use-document-drafts", "use-document-list-sync"].map((name) => [hookUrl(name) + "#leave", hookUrl(name)]));
+const isolated = new Map(["use-document-drafts", "use-document-list-sync", "use-document-access-refresh"].map((name) => [hookUrl(name) + "#leave", hookUrl(name)]));
 const loader = registerTypeScriptHooks();
 const mock = registerHooks({
   resolve(specifier, context, next) {
     if (isolated.has(context.parentURL) && specifier === "react") return { url: reactFixture, shortCircuit: true };
     if (isolated.has(context.parentURL) && specifier === "@/lib/auth-client") return { url: authFixture, shortCircuit: true };
+    if (isolated.has(context.parentURL) && specifier === "next/navigation") return { url: navigationFixture, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) { return next(isolated.get(url) ?? url, context); },
 });
 const { mount } = await import(reactFixture);
 const { hasStoredDocumentDraft, useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
-const { DocumentRequestError } = await import("../src/features/documents/api/documents-api.ts");
+const { useDocumentAccessRefresh } = await import(hookUrl("use-document-access-refresh") + "#leave");
+const { router } = await import(navigationFixture);
+const { createDocumentRequest, DocumentRequestError } = await import("../src/features/documents/api/documents-api.ts");
 const { discardStoredDraft, listDocumentDrafts } = await import("../src/lib/document-draft-storage.ts");
 const { useDocumentListSync } = await import(hookUrl("use-document-list-sync") + "#leave");
 mock.deregister();
@@ -359,6 +366,37 @@ test("a draft becomes a recovery record once the editor is demoted to read only"
   await settle();
   assert.equal(stored.has(record.key), false);
   assert.deepEqual(screen.current.recoveryOptions.a, []);
+});
+
+test("a save refused after a demotion reloads the page and sets the draft aside", async (context) => {
+  const { screen, stored, state, edit } = await mountDrafts(context, createDocumentRequest("/api/documents"));
+  const reply = { status: 403, body: { error: "この操作を行う権限がありません。" } };
+  context.mock.method(globalThis, "fetch", async () => Response.json(reply.body, { status: reply.status }));
+  // ページを読み直すと、今のロールで決まる readOnly が渡される。
+  const refresh = context.mock.method(router, "refresh", () => { state.readOnly = true; screen.render(); });
+  const access = mount(() => useDocumentAccessRefresh());
+  await edit("new");
+  await screen.current.save("a");
+  await settle();
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  assert.equal(screen.current.recoveryOptions.a[0].draft.body, "new");
+  assert.equal(stored.size, 1);
+  // 権限以外の失敗では読み直さない。
+  state.readOnly = false;
+  screen.render();
+  Object.assign(reply, { status: 400, body: { error: "rejected" } });
+  await edit("newer");
+  await screen.current.save("a");
+  await settle();
+  assert.equal(screen.current.errors.a, "rejected");
+  assert.equal(refresh.mock.callCount(), 1);
+  // 画面を離れたあとは、別の画面を読み直さない。
+  access.hide();
+  reply.status = 403;
+  await screen.current.save("a");
+  await settle();
+  assert.equal(refresh.mock.callCount(), 1);
 });
 
 test("a save follows a document moved to another project", async (context) => {

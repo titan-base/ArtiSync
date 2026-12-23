@@ -3,6 +3,8 @@ import type { DocumentProject } from "@/server/domain/documents/documents";
 export const documentChangesChannel = "artisync:document-changes";
 export const documentChangesTabId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 export const documentSessionExpired = "artisync:document-session-expired";
+// 操作が権限不足で断られたことを知らせるイベント。
+export const documentForbidden = "artisync:document-forbidden";
 
 export class DocumentRequestError extends Error {
   readonly status: number;
@@ -41,6 +43,7 @@ async function requestDocuments(apiPath: string, path: string, options?: Request
       window.dispatchEvent(new Event(documentSessionExpired));
       throw new DocumentRequestError(401, "セッションが切れました。ログインし直してください。");
     }
+    if (response.status === 403) window.dispatchEvent(new Event(documentForbidden));
     const payload = await response.json().catch(() => undefined);
     const message = typeof payload?.error === "string"
       ? payload.error : "操作を完了できませんでした。もう一度お試しください。";
