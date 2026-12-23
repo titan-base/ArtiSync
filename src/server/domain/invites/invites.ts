@@ -47,7 +47,7 @@ export interface InviteRepository {
   // その宛先のリンクをすべて取り消す。email は小文字で渡す。
   revokeAddressed(workspaceId: string, email: string): Promise<void>;
   listRequests(workspaceId: string): Promise<JoinRequest[]>;
-  findRequest(workspaceId: string, id: string): Promise<{ userId: string } | undefined>;
+  findRequest(workspaceId: string, id: string): Promise<{ userId: string; email: string } | undefined>;
   hasRequest(workspaceId: string, userId: string): Promise<boolean>;
   createRequest(workspaceId: string, userId: string): Promise<void>;
   deleteRequest(workspaceId: string, userId: string): Promise<boolean>;

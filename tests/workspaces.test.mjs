@@ -208,7 +208,7 @@ function setupInvites(initial) {
       findEncryptedToken: async (_workspace, id) => links[id]?.tokenEncrypted,
       revoke: async (_workspace, id) => Boolean(links[id] && (links[id].revokedAt = time)),
       revokeAddressed: team.revokeAddressed,
-      findRequest: async (_workspace, id) => requests.has(id) ? { userId: id } : undefined,
+      findRequest: async (_workspace, id) => requests.has(id) ? { userId: id, email: guest.email } : undefined,
       hasRequest: async (_workspace, id) => requests.has(id),
       createRequest: async (_workspace, id) => { requests.add(id); },
       deleteRequest: async (_workspace, id) => requests.delete(id),
@@ -266,6 +266,27 @@ test("joining with an addressed invite uses up every link to that address", asyn
 });
 
 test("opening an addressed invite twice at once joins once without an error", async () => {
+test("joining through an open link also uses up links addressed to the new member", async () => {
+  const { service, members, requests, links, repository } = setupInvites({ owner: "owner" });
+  const addressed = await service.create("owner", "slug", { email: guest.email, duration: "never" });
+  const other = await service.create("owner", "slug", { email: "other@example.com", duration: "7d" });
+  const open = await service.create("owner", "slug", { duration: "7d" });
+  await service.accept(open.token, guest);
+  // 参加させられなかったときは、宛先つきのリンクも申請も残す。
+  const { addMember } = repository;
+  repository.addMember = async () => { throw new Error("failed"); };
+  await assert.rejects(service.approveRequest("owner", "slug", "guest", "observer"), /failed/);
+  assert.deepEqual([links[0].revokedAt, requests.has("guest")], [null, true]);
+  repository.addMember = addMember;
+  await service.approveRequest("owner", "slug", "guest", "observer");
+  assert.equal(members.get("guest"), "observer");
+  members.delete("guest");
+  assert.equal((await service.preview(addressed.token, guest)).status, "invalid");
+  await rejects(service.accept(addressed.token, guest), "not-found");
+  assert.equal((await service.preview(other.token)).status, "signed-out");
+  assert.equal((await service.preview(open.token)).status, "signed-out");
+});
+
   const { service, members, repository } = setupInvites({ owner: "owner" });
   serialize(repository);
   const { token } = await service.create("owner", "slug", { email: guest.email, duration: "7d" });

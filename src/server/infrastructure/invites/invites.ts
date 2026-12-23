@@ -55,7 +55,8 @@ export const invites: InviteRepository = {
   },
 
   async findRequest(workspaceId, id) {
-    const [request] = await db.select({ userId: joinRequests.userId }).from(joinRequests)
+    const [request] = await db.select({ userId: joinRequests.userId, email: user.email }).from(joinRequests)
+      .innerJoin(user, eq(user.id, joinRequests.userId))
       .where(and(eq(joinRequests.workspaceId, workspaceId), eq(joinRequests.id, id)));
     return request;
   },

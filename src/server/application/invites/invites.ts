@@ -85,6 +85,8 @@ export function createInviteService({ repository, workspaces, cipher, access, no
         const request = await repository.findRequest(workspace.id, id);
         if (!request) throw new OperationError("not-found", "参加申請が見つかりません。");
         await workspaces.addMember(workspace.id, request.userId, role);
+        // 本人宛てのリンクも使い終わったものとして残さない。途中で失敗したら承認し直せるよう、申請は最後に消す。
+        await repository.revokeAddressed(workspace.id, request.email.toLowerCase());
         await repository.deleteRequest(workspace.id, request.userId);
       });
     },
