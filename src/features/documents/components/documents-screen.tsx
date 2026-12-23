@@ -206,7 +206,7 @@ export function DocumentsScreen({ ownerId, workspace, project, projects, readOnl
   }
 
   const documentKey = entries.map((item) => item.id).sort().join(",");
-  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, lockedIds, updateEntry, entries);
+  const { drafts, savingIds, errors, conflicts, recoveryError, recoveryOptions, recover, removeRecovery, change, resume, acceptRemote, save, purgeDrafts, sessionExpired } = useDocumentDrafts(requestDocuments, ownerId, `${workspaceHref}/p/${project.id}/documents`, documentKey, lockedIds, updateEntry, entries, { readOnly });
   const openDocuments = [entry, rightEntry].filter((item) => item !== undefined);
   const projectPanel = sideView === "tags" || sideView === "properties";
   const needsWorkspaceBodies = bodySearching || (sideOpen !== false && (sideView === "backlinks" || projectPanel) && Boolean(sideEntry));

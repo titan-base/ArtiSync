@@ -70,7 +70,8 @@ async function sendSave(request: DocumentRequest, id: string, attempt: SaveAttem
 
 // lockedIds は削除や移動の途中の文書。終わるまで編集も保存も受け付けない。
 export function useDocumentDrafts(request: DocumentRequest, ownerId: string, path: string, documentKey: string, lockedIds: ReadonlySet<string>,
-  updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[]) {
+  updateEntry: (entry: DocumentEntry) => void, entries: readonly DocumentListing[],
+  { readOnly }: { readOnly: boolean }) {
   const session = authClient.useSession();
   const sessionChanged = !session.isPending && !session.error && session.data?.user.id !== ownerId;
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -417,6 +418,26 @@ export function useDocumentDrafts(request: DocumentRequest, ownerId: string, pat
     setErrors(remove);
     setConflicts(remove);
   }
+
+  // 編集中に閲覧のみへ変わった人の下書きは、もう保存できない。確認と破棄ができるよう復旧用の下書きへ移す。
+  const setAsideDrafts = useEffectEvent(() => {
+    if (inFlight.current.size) return;
+    for (const id of Object.keys(drafts)) {
+      const record = recoveryRecords.current.get(id);
+      if (!record) continue;
+      // 先に外しておき、下書きを片付ける effect に保存済みの記録を消させない。
+      recoveryRecords.current.delete(id);
+      setRecoveryOptions((previous) => ({
+        ...previous, [id]: [record, ...(previous[id] ?? []).filter((item) => item.key !== record.key)],
+      }));
+      discard(id);
+    }
+    // 編集できる権限に戻ったあとの下書きで、移した記録を上書きしない。
+    writer.current = crypto.randomUUID();
+  });
+  useEffect(() => {
+    if (readOnly && ready && hasDrafts && !savingIds.size) queueMicrotask(setAsideDrafts);
+  }, [readOnly, ready, hasDrafts, savingIds]);
 
   function purgeDrafts(id: string) {
     discard(id);

@@ -82,6 +82,7 @@ const mock = registerHooks({
 });
 const { mount } = await import(reactFixture);
 const { hasStoredDocumentDraft, useDocumentDrafts } = await import(hookUrl("use-document-drafts") + "#leave");
+const { DocumentRequestError } = await import("../src/features/documents/api/documents-api.ts");
 const { useDocumentListSync } = await import(hookUrl("use-document-list-sync") + "#leave");
 mock.deregister();
 loader.deregister();
@@ -115,9 +116,10 @@ async function mountDrafts(context, request, locked = new Set()) {
   const stored = browser(context);
   const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
   const entries = [entry];
-  const state = { locked };
+  const state = { locked, readOnly: false };
   const update = () => {};
-  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", state.locked, update, entries));
+  screen = mount(() => useDocumentDrafts(request, "user", "/w/team/p/a/documents", "a", state.locked, update, entries,
+    { readOnly: state.readOnly }));
   await settle();
   return { screen, stored, state, edit: (body) => { screen.current.change(entry, { title: "Title", body }); return settle(); } };
 }
@@ -186,7 +188,8 @@ test("a draft left by another tab counts as stored until it is discarded", async
   assert.equal(hasStoredDocumentDraft("someone", ["a"]), false);
   const entry = { id: "a", title: "Title", body: "old", revision: 1, folderId: null, position: 0 };
   const entries = [entry], locked = new Set(), update = () => {};
-  screen = mount(() => useDocumentDrafts(async () => {}, "user", "/w/team/p/a/documents", "a", locked, update, entries));
+  screen = mount(() => useDocumentDrafts(async () => {}, "user", "/w/team/p/a/documents", "a", locked, update, entries,
+    { readOnly: false }));
   await settle();
   const [record] = screen.current.recoveryOptions.a;
   assert.equal(record.draft.body, "new");
@@ -203,6 +206,34 @@ test("a locked document accepts neither edits nor saves until it is unlocked", a
   screen.render();
   await edit("new");
   assert.equal(screen.current.drafts.a.body, "new");
+});
+
+test("a draft becomes a recovery record once the editor is demoted to read only", async (context) => {
+  const request = context.mock.fn(async () => { throw new DocumentRequestError(403, "forbidden"); });
+  const { screen, stored, state, edit } = await mountDrafts(context, request);
+  await edit("new");
+  await screen.current.save("a");
+  await settle();
+  assert.equal(screen.current.errors.a, "forbidden");
+  screen.hide();
+  state.readOnly = true;
+  screen.show();
+  await settle();
+  assert.deepEqual([screen.current.drafts, screen.current.errors], [{}, {}]);
+  assert.equal(stored.size, 1);
+  const [record, ...others] = screen.current.recoveryOptions.a;
+  assert.equal(record.draft.body, "new");
+  assert.equal(others.length, 0);
+  // 編集できる権限に戻って書いた下書きは、移した記録と別に保存する。
+  state.readOnly = false;
+  screen.render();
+  await edit("newer");
+  assert.equal(stored.size, 2);
+  assert.equal(JSON.parse(stored.get(record.key)).draft.body, "new");
+  screen.current.removeRecovery("a", record);
+  await settle();
+  assert.equal(stored.has(record.key), false);
+  assert.deepEqual(screen.current.recoveryOptions.a, []);
 });
 
 test("returning to the screen refreshes the list but the first visit does not", async (context) => {
