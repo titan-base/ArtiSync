@@ -118,6 +118,7 @@ jobs:
         needs.verify-images.result == 'success'
       }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: production
     permissions:
       contents: read
@@ -210,6 +211,7 @@ jobs:
                   "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                   "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
                   "-o", f"UserKnownHostsFile={hosts}", "-o", "ConnectTimeout=20",
+                  "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
                   "-o", "ProxyCommand=cloudflared access ssh --hostname %h",
                   f"{user}@{host}", remote_command,
               ]

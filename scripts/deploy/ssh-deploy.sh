@@ -23,7 +23,7 @@ receive_release() {
 run_deployment() {
   local sha_pattern='^[0-9a-f]{40}$'
   local digest_pattern='^sha256:[0-9a-f]{64}$'
-  local status
+  local status unit
 
   if [[ $# -ne 3 ]] ||
      [[ ! $1 =~ $sha_pattern ]] ||
@@ -33,8 +33,12 @@ run_deployment() {
     exit 64
   fi
 
-  # 呼び出し元の環境変数を引き継がずに実行する。
-  /usr/bin/env -i \
+  # SSH 切断後もサービスは journal に出力しながら処理を続ける。
+  unit="artisync-deploy-$1-$(cat /proc/sys/kernel/random/uuid).service"
+  echo "Deployment unit: $unit"
+  /usr/bin/systemd-run --unit="$unit" --wait --collect --service-type=exec \
+    --property=StandardOutput=journal --property=StandardError=journal \
+    /usr/bin/env -i \
     HOME=/root \
     PATH=/usr/sbin:/usr/bin:/sbin:/bin \
     LC_ALL=C \
@@ -44,6 +48,7 @@ run_deployment() {
     /usr/local/lib/artisync/deploy.sh </dev/null
 
   status=$?
+  /usr/bin/journalctl --unit="$unit" --no-pager --output=cat >&2
 
   case "$status" in
     0|1|2)
