@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
+import { withNextPath } from "@/lib/next-path";
 
 // ログイン中のユーザーのアカウントにパスキーを追加する。
-export function PasskeyRegistration() {
+export function PasskeyRegistration({ next }: { next: string }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [needsReauthentication, setNeedsReauthentication] = useState(false);
@@ -16,7 +17,7 @@ export function PasskeyRegistration() {
       const { error } = await authClient.signOut();
       if (error) throw new Error("Sign-out failed");
 
-      window.location.replace("/login");
+      window.location.replace(withNextPath("/login", next));
     } catch {
       setMessage("ログイン画面に戻れませんでした。もう一度お試しください。");
       setBusy(false);
@@ -38,8 +39,8 @@ export function PasskeyRegistration() {
 
       if (result.error || !result.data) throw new Error("Passkey registration failed");
 
-      // ホームへのリクエストで登録済みの状態をサーバーが確認する。
-      window.location.replace("/");
+      // 移動先へのリクエストで登録済みの状態をサーバーが確認する。
+      window.location.replace(next);
     } catch {
       setMessage("パスキーを登録できませんでした。もう一度お試しください。");
     } finally {

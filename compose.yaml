@@ -10,11 +10,15 @@ services:
       - ./src:/workspace/src
       - ./public:/workspace/public
       - ./drizzle:/workspace/drizzle
+      - images:/data/images
     environment:
       DATABASE_URL: ${DATABASE_URL}
       # ブラウザで使う認証のオリジンと OAuth の認証情報。
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      # 招待リンクのトークンを暗号化する鍵と、画像の保存先。
+      INVITE_TOKEN_KEY: ${INVITE_TOKEN_KEY:-}
+      IMAGE_STORAGE_DIR: /data/images
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -40,4 +44,5 @@ services:
       retries: 10
 
 volumes:
+  images:
   pgdata:

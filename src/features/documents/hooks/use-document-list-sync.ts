@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { DocumentEntry, DocumentFolder, DocumentListing, DocumentSummary } from "@/server/domain/documents/documents";
-import { documentChangesChannel, documentChangesTabId, requestDocuments } from "../api/documents-api";
+import { documentChangesChannel, documentChangesTabId, type DocumentRequest } from "../api/documents-api";
 import { fetchDocumentContents } from "./use-document-contents";
 
 export function mergeDocumentList(previous: DocumentListing[], entries: DocumentSummary[]): DocumentListing[] {
@@ -17,10 +17,11 @@ export function onDocumentListMessage(message: unknown, synchronize: () => void)
   if (message !== documentChangesTabId) synchronize();
 }
 
-export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?: DocumentSummary[], loaded?: DocumentEntry) => void) {
+export function useDocumentListSync(request: DocumentRequest, apply: (folders?: DocumentFolder[], entries?: DocumentSummary[], loaded?: DocumentEntry) => void) {
   const pending = useRef<{ controller: AbortController; documentId?: string } | undefined>(undefined);
   const generation = useRef(0);
   const needsSync = useRef(false);
+  const mounted = useRef(false);
   const refresh = useCallback(async function refresh(id?: string): Promise<DocumentEntry | undefined> {
     if (!id && pending.current?.documentId) {
       needsSync.current = true;
@@ -32,8 +33,8 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
     pending.current = { controller, documentId: id };
     try {
       const [list, [loaded]] = await Promise.all([
-        requestDocuments("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
-        id ? fetchDocumentContents([id], controller.signal) : [],
+        request("", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }),
+        id ? fetchDocumentContents(request, [id], controller.signal) : [],
       ]);
       if (!controller.signal.aborted) {
         if (generation.current === started) {
@@ -55,7 +56,7 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
         }
       }
     }
-  }, [apply]);
+  }, [request, apply]);
 
   useEffect(() => {
     const invalidate = () => {
@@ -76,6 +77,9 @@ export function useDocumentListSync(apply: (folders?: DocumentFolder[], entries?
       // Window focus still refreshes the list when channels are unavailable.
     }
     window.addEventListener("focus", synchronize);
+    // 画面を離れても state は残る（Activity）。戻ってきたときは、離れていた間の変更を取り込む。
+    if (mounted.current) synchronize();
+    mounted.current = true;
     window.addEventListener(documentChangesChannel, invalidate);
     return () => {
       needsSync.current = false;
