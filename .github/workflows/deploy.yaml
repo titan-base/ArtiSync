@@ -65,6 +65,16 @@ jobs:
       RELEASE_SHA: ${{ inputs.release_sha }}
 
     steps:
+      - name: Require direct manual deployment from main
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ||
+                "$GITHUB_WORKFLOW_REF" != titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main ]]; then
+            echo "::error::Run the deployment workflow directly from main"
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -126,16 +136,10 @@ jobs:
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     steps:
-      - name: Verify production ref and SSH destination
+      - name: Verify SSH destination
         shell: bash
         run: |
           set -euo pipefail
-          # Actions の式は大文字小文字を区別しないため、ここで実行元を完全一致で確認する。
-          [[ "$GITHUB_REF" == refs/heads/main &&
-             "$GITHUB_WORKFLOW_REF" == titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main ]] || {
-            echo "::error::Run the deployment workflow directly from main"
-            exit 1
-          }
           [[ "$DEPLOY_HOST" == artisync-cd.nemukemo.f5.si && "$DEPLOY_USER" == artisync-deploy ]] || {
             echo "::error::Check DEPLOY_HOST and DEPLOY_USER"
             exit 1

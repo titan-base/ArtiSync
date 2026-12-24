@@ -13,4 +13,8 @@ if [[ "$RELEASE_SHA" == "$main_sha" ]]; then
 else
   echo "::notice::Skipping release $RELEASE_SHA because main is now at $main_sha"
   echo "is_current=false" >> "$GITHUB_OUTPUT"
+  if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+    echo "::error::Requested release is no longer the latest main commit" >&2
+    exit 1
+  fi
 fi
