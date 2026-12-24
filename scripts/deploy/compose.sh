@@ -35,3 +35,24 @@ container_id() {
   fi
   echo "$id"
 }
+
+check_container() {
+  local service=$1 ref=$2 image_id=$3 state=$4
+  local id actual format
+  id=$(container_id "$service") || return 1
+  format='{{.Config.Image}} {{.Image}} {{.State.Status}}'
+  if [[ "$service" == app ]]; then
+    format+=' {{.State.Health.Status}}'
+  else
+    format+=' {{.State.ExitCode}}'
+  fi
+  actual=$(docker container inspect --format "$format" "$id") || return 1
+  if [[ "$actual" != "$ref $image_id $state" ]]; then
+    echo "Unexpected image or state for $service" >&2
+    return 1
+  fi
+}
+
+write_images() {
+  printf 'APP_IMAGE=%s\nMIGRATE_IMAGE=%s\n' "$2" "$3" > "$1"
+}

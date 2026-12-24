@@ -6,7 +6,7 @@ script_dir=$(dirname -- "${BASH_SOURCE[0]}")
 bash "$script_dir/validate-release.sh"
 
 cd /opt/artisync
-release_dir=${1:?Pass the directory returned by prepare-release.sh}
+release_dir=${1:?Pass the prepared release directory}
 if [[ ! "$release_dir" =~ ^/opt/artisync/releases/([0-9a-f]{40})\.[a-zA-Z0-9]{8}$ || "${BASH_REMATCH[1]}" != "$RELEASE_SHA" ]]; then
   echo "Invalid directory for this release" >&2
   exit 1
