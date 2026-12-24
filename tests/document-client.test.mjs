@@ -15,7 +15,7 @@ import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 const hooks = registerTypeScriptHooks();
 
 const { MarkdownProperties } = await import("../src/features/documents/components/markdown-properties.tsx");
-const { MarkdownPreview, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
+const { MarkdownPreview, previewLineAt, splitMarkdownPreview } = await import("../src/features/documents/components/markdown-preview.tsx");
 const { moveToSkippedLine, typewriterScrolling, typewriterScrollRatio, typewriterScrollTop } = await import("../src/features/documents/components/markdown-live-editor.tsx");
 const { DocumentBacklinks } = await import("../src/features/documents/components/document-backlinks.tsx");
 const { markdownEnhancements } = await import("../src/features/documents/markdown/markdown-enhancements.tsx");
@@ -25,17 +25,48 @@ const { markdownDecorations } = await import("../src/features/documents/markdown
 const { markdownExtensions } = await import("../src/features/documents/markdown/markdown-extensions.ts");
 const { findMarkdownAnchor, resolveEmbed } = await import("../src/features/documents/markdown/markdown-embedded-content.ts");
 const { useDocumentPanes } = await import("../src/features/documents/hooks/use-document-panes.ts");
-const { documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { createDocumentRequest, documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
 const { mergeDocumentList, onDocumentListMessage, useDocumentListSync } = await import("../src/features/documents/hooks/use-document-list-sync.ts");
 const { loadedDocument, needsDocumentBody } = await import("../src/features/documents/hooks/use-document-contents.ts");
 const { DocumentEditor } = await import("../src/features/documents/components/document-editor.tsx");
 const { historyRecordResult, resolveHistoryComparison } = await import("../src/features/documents/components/document-history.tsx");
 const { closeTabs, emptyTabs, moveTab, removeDocument, selectInPane, selectTab, setReading, togglePin } = await import("../src/features/documents/navigation/document-pane-state.ts");
 const { DocumentPane, DocumentSyncError } = await import("../src/features/documents/components/document-pane.tsx");
+const { DocumentRecovery } = await import("../src/features/documents/components/document-recovery.tsx");
 const { restoreDocumentDraft, matchesLoadedDocument, tryPurgeDocumentDrafts } = await import("../src/features/documents/hooks/use-document-drafts.ts");
-const { discardDocumentDraftsAfterSignOut, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
+const { SignOutDrafts } = await import("../src/features/auth/components/sign-out-drafts.tsx");
+const { discardDocumentDraftsAfterSignOut, discardStoredDraft, listDocumentDrafts, documentDraftKeys, documentDraftStoragePrefix, purgeDocumentDrafts,
   readDocumentDraft, writeDocumentDraft } = await import("../src/lib/document-draft-storage.ts");
 hooks.deregister();
+const documentRequest = createDocumentRequest("/api/documents");
+
+test("a kept draft can be read and discarded even when it cannot be saved", () => {
+  const record = { key: "drafts/a/session", value: "", changedAt: 0, draft: { title: "Draft", body: "kept text", revision: 1 } };
+  const saved = { id: "a", title: "Saved", body: "saved text", revision: 1 };
+  const findSelect = (node) => {
+    if (!isValidElement(node)) return;
+    if (node.type === "select") return node;
+    return Children.toArray(node.props.children).map(findSelect).find(Boolean);
+  };
+  // 下書きを選んだあとの表示を確かめる。
+  function Selected(props) {
+    const tree = DocumentRecovery(props);
+    const select = findSelect(tree);
+    if (!select.props.value) select.props.onChange({ target: { value: record.key } });
+    return tree;
+  }
+  const render = (onRecover, current = saved) => renderToStaticMarkup(createElement(Selected, { saved: current, records: [record], onRecover, onDiscard() {} }));
+  const readOnly = render();
+  assert.match(readOnly, /kept text/);
+  assert.match(readOnly, /この下書きを破棄/);
+  assert.doesNotMatch(readOnly, /復元して保存/);
+  assert.match(render(() => {}), /復元して保存/);
+  // 文書が削除されていれば、比べる相手も保存先もない。下書きの確認と破棄だけができる。
+  const missing = render(() => {}, null);
+  assert.match(missing, /kept text/);
+  assert.match(missing, /この下書きを破棄/);
+  assert.doesNotMatch(missing, /復元して保存|保存済み|閲覧のみ/);
+});
 
 test("selecting the right document in either pane preserves the split", () => {
   const panes = { left: selectTab(emptyTabs, "a"), right: selectTab(emptyTabs, "b") };
@@ -343,7 +374,7 @@ async function mountListSync(context, apply) {
   });
   let refresh;
   function List() {
-    refresh = useDocumentListSync(apply);
+    refresh = useDocumentListSync(documentRequest, apply);
     return null;
   }
   renderToStaticMarkup(createElement(List));
@@ -392,7 +423,7 @@ test("only another tab's message refreshes the document list", async (context) =
   const fetch = context.mock.method(globalThis, "fetch", async () => Response.json({ folders: [], entries: [] }));
   let refresh;
   function ListUnderTest() {
-    refresh = useDocumentListSync(apply);
+    refresh = useDocumentListSync(documentRequest, apply);
     return null;
   }
   renderToStaticMarkup(createElement(ListUnderTest));
@@ -695,7 +726,7 @@ test("embedded previews retain Wiki navigation and select exact titles", () => {
 
   const outerMarkdown = MarkdownPreview(props).props.children[1];
   const figure = outerMarkdown.props.components.p({
-    node: { children: [{
+    node: { properties: {}, children: [{
       type: "element", tagName: "a", properties: { href: "artisync-embed:" + encodeURIComponent(exact.title) },
     }] },
   });
@@ -706,6 +737,47 @@ test("embedded previews retain Wiki navigation and select exact titles", () => {
   });
   link.props.onClick();
   assert.deepEqual(targets, ["会議.md#見出し"]);
+});
+
+test("reading jumps land on the block at the source position", () => {
+  const body = [
+    "---", "tags: a", "---", "", "%%memo%%", "## 概要", "first", "", "![[Other]]", "", "## 概要", "second", "",
+    "## **重要** な [[点]]", "", "> quote", "> ### 引用の中", "", "段落 ^para", "", "| a |", "| - |", "| b |", "", "^table", "",
+    "```js", "# code", "```", "", "Setext", "===",
+  ].join("\n");
+  const other = { id: "other", title: "Other", body: "## 概要\n\nembedded" };
+  for (const source of [body, body.replaceAll("\n", "\r\n")]) {
+    const html = renderToStaticMarkup(createElement(MarkdownPreview, {
+      body: source, sourceLines: true, embedContext: { id: "a", title: "A", documents: [other] },
+    }));
+    const blocks = [...html.matchAll(/<(\w+)[^>]*? data-source-line="(\d+)"[^>]*>/g)];
+    const land = (position) => {
+      const line = previewLineAt(source, position);
+      const index = blocks.findIndex(([, , value]) => Number(value) >= line);
+      const [, tag] = blocks[index];
+      const text = html.slice(blocks[index].index, blocks[index + 1]?.index).replace(/<[^>]*>/g, "").trim();
+      return `${tag}:${text}`;
+    };
+    const first = source.indexOf("## 概要");
+    assert.equal(land(first), "h2:概要");
+    const headings = blocks.filter(([, tag]) => tag === "h2").map(([, , line]) => Number(line));
+    assert.equal(headings.length, 3);
+    assert.equal(previewLineAt(source, first), headings[0]);
+    assert.equal(previewLineAt(source, source.indexOf("## 概要", first + 1)), headings[1]);
+    assert.match(land(source.indexOf("![[Other]]")), /^figure:Other/);
+    assert.equal(land(source.indexOf("## **重要**")), "h2:重要 な 点");
+    assert.equal(land(source.indexOf("### 引用")), "h3:引用の中");
+    assert.match(land(source.indexOf("Setext")), /^h1:Setext/);
+  }
+  const html = renderToStaticMarkup(createElement(MarkdownPreview, {
+    body, sourceLines: true, embedContext: { id: "a", title: "A", documents: [other] },
+  }));
+  for (const [anchor, tag] of [["^para", "p"], ["^table", "div"]]) {
+    const line = previewLineAt(body, findMarkdownAnchor(body, anchor).from);
+    const target = [...html.matchAll(/<(\w+)[^>]*? data-source-line="(\d+)"/g)].find(([, , value]) => Number(value) >= line);
+    assert.equal(target[1], tag);
+  }
+  assert.doesNotMatch(renderToStaticMarkup(createElement(MarkdownPreview, { body })), /data-source-line/);
 });
 
 test("backlinks use exact and fallback matching across the same title set", () => {
@@ -747,6 +819,34 @@ function mockDraftStorage(context) {
   }
   return { storage, values, window };
 }
+
+test("every remaining draft can be read and discarded before signing out", (context) => {
+  const { values } = mockDraftStorage(context);
+  const owner = "leaving";
+  const prefix = documentDraftStoragePrefix(owner);
+  const store = (suffix, body, changedAt, path) => writeDocumentDraft(prefix + suffix,
+    JSON.stringify({ draft: { title: `Title ${body}`, body, revision: 1 }, changedAt, path }));
+  store("old/one", "older", 1, "/w/gone/p/a/documents");
+  store("new/one", "newer", 2, "https://example.com/");
+  writeDocumentDraft(prefix + "broken/one", "{");
+  writeDocumentDraft(documentDraftStoragePrefix("someone") + "other/one", "{}");
+
+  const review = listDocumentDrafts(owner);
+  assert.deepEqual(review.drafts.map(({ body, path }) => [body, path]),
+    [["newer", undefined], ["older", "/w/gone/p/a/documents?document=old"]]);
+  assert.equal(review.unreadable, 1);
+  const html = renderToStaticMarkup(createElement(SignOutDrafts, { review, disabled: false, onChange() {}, onDiscardAll() {} }));
+  assert.match(html, /<pre[^>]*>newer<\/pre>.*<pre[^>]*>older<\/pre>/s);
+  assert.match(html, /内容を読めない下書きが 1 件/);
+  assert.equal(html.match(/文書を開く/g).length, 1);
+
+  // 確認したあとに別のタブで書き足された下書きは消さない。
+  store("new/one", "newest", 3);
+  assert.equal(discardStoredDraft(review.drafts[0]), false);
+  assert.equal(discardStoredDraft(review.drafts[1]), true);
+  assert.deepEqual(listDocumentDrafts(owner).drafts.map(({ body }) => body), ["newest"]);
+  assert.equal(values.size, 3);
+});
 
 test("sign-out discards memory drafts when localStorage access raises SecurityError", (context) => {
   const { storage } = mockDraftStorage(context);

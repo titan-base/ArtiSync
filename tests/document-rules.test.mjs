@@ -247,12 +247,12 @@ test("typing a trailing backslash into a blank cell preserves both columns durin
   assert.match(state.doc.toString(), /\| D:\\ \| B \|$/);
 });
 
-test("documents cannot move out of their vault into the unfiled root", () => {
-  const folders = [{ id: "vault", name: "Vault", parentId: null, position: 0 }];
-  const entries = [{ id: "file", parentId: "vault", position: 0 }, { id: "legacy", parentId: null, position: 0 }];
-  assert.equal(calculateDocumentMove(folders, entries, "entries", "file", { parentId: null }), null);
-  assert.deepEqual(calculateDocumentMove(folders, entries, "entries", "legacy", { parentId: null })?.positions,
-    [{ id: "legacy", parentId: null, position: -1 }]);
+test("documents move between folders and the project root", () => {
+  const folders = [{ id: "folder", name: "Folder", parentId: null, position: 0 }];
+  const entries = [{ id: "file", parentId: "folder", position: 0 }, { id: "root", parentId: null, position: 0 }];
+  assert.deepEqual(calculateDocumentMove(folders, entries, "entries", "file", { parentId: null })?.positions,
+    [{ id: "root", parentId: null, position: -2 }, { id: "file", parentId: null, position: -1 }]);
+  assert.equal(calculateDocumentMove(folders, entries, "entries", "file", { parentId: "other-project" }), null);
 });
 
 test("folder moves reject descendant destinations and existing ancestor cycles", () => {

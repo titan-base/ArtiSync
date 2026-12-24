@@ -11,6 +11,7 @@ import { DocumentTreePlacement, type PlaceDocument } from "./document-tree-place
 const linkClass = "block break-all rounded-md px-2 py-1.5 hover:bg-slate-100 aria-[current=page]:bg-violet-100 aria-[current=page]:text-violet-700";
 
 type TreeProps = {
+  readOnly: boolean;
   folders: DocumentFolder[];
   entries: DocumentListing[];
   folderId: string | null;
@@ -26,8 +27,8 @@ type TreeProps = {
   onDropPlacement: PlaceDocument;
 };
 
-export function DocumentTree({ vault, onCreate, onBodySearch, searchStatus, onRetrySearch, ...props }: TreeProps & {
-  vault?: DocumentFolder;
+export function DocumentTree({ projectName, onCreate, onBodySearch, searchStatus, onRetrySearch, ...props }: TreeProps & {
+  projectName: string;
   onCreate: (kind: "folder" | "document") => void;
   onBodySearch: (active: boolean) => void;
   searchStatus?: string;
@@ -54,7 +55,7 @@ export function DocumentTree({ vault, onCreate, onBodySearch, searchStatus, onRe
 
   return (
     <div className="space-y-4 text-sm">
-      {vault && <div className="flex flex-wrap gap-2">
+      {!props.readOnly && <div className="flex flex-wrap gap-2">
         <button onClick={() => onCreate("document")} className="rounded-md bg-violet-700 px-2 py-1.5 font-semibold text-white">＋ 文書</button>
           <button onClick={() => {
             updateQuery("", "");
@@ -77,9 +78,9 @@ export function DocumentTree({ vault, onCreate, onBodySearch, searchStatus, onRe
                 <li key={entry.id}>
                   <DocumentTreeFile entry={entry} active={props.documentId === entry.id} openOnRight={props.rightDocumentId === entry.id}
                     onSelectDocument={props.onSelectDocument} onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
-                    onPlace={(item) => props.onPlace({ kind: "entries", item })} />
+                    onPlace={(item) => props.onPlace({ kind: "entries", item })} readOnly={props.readOnly} />
                   <p className="px-2 text-xs text-slate-500">
-                    {getFolderTrail(props.folders, entry.folderId).map((folder) => folder.name).join(" / ") || "未分類の文書"}
+                    {getFolderTrail(props.folders, entry.folderId).map((folder) => folder.name).join(" / ") || projectName}
                   </p>
                   {keyword && <MatchExcerpt body={entry.body ?? ""} keyword={keyword} />}
                 </li>
@@ -88,14 +89,10 @@ export function DocumentTree({ vault, onCreate, onBodySearch, searchStatus, onRe
           ) : !searchStatus && <p role="status" className="text-slate-700">一致する文書がありません。 <button className="underline" onClick={() => updateQuery("", "")}>解除</button></p>
         ) : (
           <>
-            {vault ? (
-              <DocumentTreePlacement kind="folders" id={vault.id} parentId={null} root onDropPlacement={props.onDropPlacement}>
-                <FolderRow folder={vault} active={vault.id === props.folderId && !props.documentId} onRename={props.onRename} onDelete={props.onDelete} />
-              </DocumentTreePlacement>
-            ) : (
-              <Link href={folderPath(null)} className={linkClass} aria-current={!props.documentId ? "page" : undefined}>未分類の文書</Link>
-            )}
-            <TreeBranch {...props} parentId={vault?.id ?? null} activeFolderIds={activeFolderIds} />
+            <DocumentTreePlacement kind="folders" id={null} parentId={null} disabled={props.readOnly} onDropPlacement={props.onDropPlacement}>
+              <Link href={folderPath(null)} className={linkClass} aria-current={props.folderId === null && !props.documentId ? "page" : undefined}>{projectName}</Link>
+            </DocumentTreePlacement>
+            <TreeBranch {...props} parentId={null} activeFolderIds={activeFolderIds} />
           </>
         )}
       </nav>
@@ -118,10 +115,10 @@ function TreeBranch({ parentId, activeFolderIds, ...props }: TreeProps & {
       ))}
       {childEntries.map((entry) => (
         <li key={entry.id}>
-          <DocumentTreePlacement kind="entries" id={entry.id} parentId={parentId} onDropPlacement={props.onDropPlacement}>
+          <DocumentTreePlacement kind="entries" id={entry.id} parentId={parentId} disabled={props.readOnly} onDropPlacement={props.onDropPlacement}>
             <DocumentTreeFile entry={entry} active={props.documentId === entry.id} openOnRight={props.rightDocumentId === entry.id}
               onSelectDocument={props.onSelectDocument} onOpenRight={props.onOpenRight} onRename={props.onRenameDocument} onDelete={props.onDeleteDocument}
-              onPlace={(item) => props.onPlace({ kind: "entries", item })} />
+              onPlace={(item) => props.onPlace({ kind: "entries", item })} readOnly={props.readOnly} />
           </DocumentTreePlacement>
         </li>
       ))}
@@ -138,8 +135,8 @@ function FolderBranch({ folder, activeFolderIds, ...props }: TreeProps & {
   const expandable = props.folders.some((child) => child.parentId === folder.id) || props.entries.some((entry) => entry.folderId === folder.id);
   return (
     <li>
-      <DocumentTreePlacement kind="folders" id={folder.id} parentId={folder.parentId} onDropPlacement={props.onDropPlacement}>
-        <FolderRow folder={folder} active={folder.id === props.folderId && !props.documentId}
+      <DocumentTreePlacement kind="folders" id={folder.id} parentId={folder.parentId} disabled={props.readOnly} onDropPlacement={props.onDropPlacement}>
+        <FolderRow folder={folder} readOnly={props.readOnly} active={folder.id === props.folderId && !props.documentId}
           onRename={props.onRename} onDelete={props.onDelete} onPlace={(item) => props.onPlace({ kind: "folders", item })}
           expanded={expandable ? expanded : undefined} onToggle={() => setOverride(!expanded)} />
       </DocumentTreePlacement>
@@ -148,8 +145,9 @@ function FolderBranch({ folder, activeFolderIds, ...props }: TreeProps & {
   );
 }
 
-function FolderRow({ folder, active, onRename, onDelete, onPlace, expanded, onToggle }: {
+function FolderRow({ folder, readOnly, active, onRename, onDelete, onPlace, expanded, onToggle }: {
   folder: DocumentFolder;
+  readOnly: boolean;
   active: boolean;
   onRename: FolderAction;
   onDelete: FolderAction;
@@ -168,7 +166,7 @@ function FolderRow({ folder, active, onRename, onDelete, onPlace, expanded, onTo
       <Link href={folderPath(folder.id)} className={`${linkClass} min-w-0 flex-1 truncate`} title={folder.name} aria-current={active ? "page" : undefined}>
         {folder.name}
       </Link>
-      <FolderMenu folder={folder} onRename={onRename} onDelete={onDelete} onPlace={onPlace} />
+      {!readOnly && <FolderMenu folder={folder} onRename={onRename} onDelete={onDelete} onPlace={onPlace} />}
     </div>
   );
 }

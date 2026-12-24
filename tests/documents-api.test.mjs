@@ -7,7 +7,8 @@ import { Hono } from "hono";
 import { registerTypeScriptHooks } from "./helpers/ts-loader.mjs";
 
 const hooks = registerTypeScriptHooks();
-const { DocumentRequestError, documentChangesChannel, documentChangesTabId, requestDocuments } = await import("../src/features/documents/api/documents-api.ts");
+const { createDocumentRequest, DocumentRequestError, documentChangesChannel, documentChangesTabId } = await import("../src/features/documents/api/documents-api.ts");
+const { createDocumentService } = await import("../src/server/application/documents/documents.ts");
 const { createDocumentRoutes } = await import("../src/server/presentation/routes/documents.ts");
 // Exercise the repository's Drizzle queries without connecting to a developer database.
 const fixture = "data:text/javascript,export const db = {}";
@@ -16,19 +17,22 @@ const databaseHook = registerHooks({
     return specifier === "@/db" ? { url: fixture, shortCircuit: true } : next(specifier, context);
   },
 });
-const { personalDocuments } = await import("../src/server/infrastructure/documents/documents.ts");
+const { documentRepository } = await import("../src/server/infrastructure/documents/documents.ts");
 const { db } = await import(fixture);
 databaseHook.deregister();
 hooks.deregister();
+const requestDocuments = createDocumentRequest("/api/documents");
 
-test("vaults, folders and documents retain insertion order after listing and restoration", async (context) => {
+test("folders and documents retain insertion order after listing and restoration", async (context) => {
   const sqlite = new DatabaseSync(":memory:");
   context.after(() => sqlite.close());
   sqlite.exec(`
-    create table user (id text);
-    create table document_folders (id integer primary key, owner_id text, parent_id integer, name text, position integer);
-    create table documents (id integer primary key, owner_id text, folder_id integer, title text,
-      body text, revision integer, position integer, deleted_at text);
+    create table organization (id text);
+    create table projects (id text, workspace_id text, name text);
+    insert into projects values ('project', 'workspace', 'Project'), ('other', 'workspace', 'Other project');
+    create table document_folders (id integer primary key, workspace_id text, project_id text, parent_id integer, name text, position integer);
+    create table documents (id integer primary key, workspace_id text, project_id text, folder_id integer, title text,
+      body text, revision integer, updated_by text, position integer, deleted_at text);
   `);
   // SQLite uses NULL for generated integer IDs and lacks PostgreSQL row locks.
   const tx = drizzle(async (sql, params) => {
@@ -39,34 +43,47 @@ test("vaults, folders and documents retain insertion order after listing and res
   });
   db.transaction = (work) => work(tx);
   const names = ["Z", "A", "B"];
-  const owner = "owner";
-  const vaults = [];
-  for (const name of names) vaults.push(await personalDocuments.createVault(owner, name));
-  const root = vaults[0].id;
+  const scope = { workspaceId: "workspace", projectId: "project", userId: "owner" };
+  const other = { ...scope, projectId: "other" };
+  const folders = [];
+  for (const name of names) folders.push(await documentRepository.createFolder(scope, null, name));
+  const parent = folders[0].id;
   for (const name of names) {
-    await personalDocuments.createFolder(owner, root, name);
-    await personalDocuments.transaction(owner, (work) => work.insertDocument(root, name));
+    await documentRepository.createFolder(scope, parent, name);
+    await documentRepository.transaction(scope, (work) => work.insertDocument(parent, name));
   }
-  const { entries, folders } = await personalDocuments.list(owner);
+  // 別のプロジェクトの文書とは、並び順も一覧も混ざらない。
+  await documentRepository.transaction(other, (work) => work.insertDocument(null, "Other"));
+  const list = await documentRepository.list(scope);
   const expected = names.map((name, index) => [name, index]);
-  for (const parent of [null, root]) {
-    assert.deepEqual(folders.filter((item) => item.parentId === parent).map((item) => [item.name, item.position]), expected);
+  for (const id of [null, parent]) {
+    assert.deepEqual(list.folders.filter((item) => item.parentId === id).map((item) => [item.name, item.position]), expected);
   }
-  assert.deepEqual(entries.map((item) => [item.title, item.position]), expected);
-  sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(entries[0].id);
-  const restored = await personalDocuments.transaction(owner, (work) => work.markRestored(entries[0].id, root));
-  assert.equal(restored.position, 3);
+  assert.deepEqual(list.entries.map((item) => [item.title, item.position]), expected);
+  assert.deepEqual((await documentRepository.list(other)).entries.map((item) => [item.title, item.position]), [["Other", 0]]);
+  // 移動先を返すのは、同じワークスペースの別のプロジェクトにある、削除されていない文書だけ。
+  const { id: movedId } = (await documentRepository.list(other)).entries[0];
+  const findMoved = (from, id) => documentRepository.transaction(from, (work) => work.findMovedProject(id));
+  assert.deepEqual(await findMoved(scope, movedId), { id: "other", name: "Other project" });
+  assert.equal(await findMoved(other, movedId), undefined);
+  assert.equal(await findMoved({ ...scope, workspaceId: "stranger" }, movedId), undefined);
+  sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(movedId);
+  assert.equal(await findMoved(scope, movedId), undefined);
+  sqlite.prepare("update documents set deleted_at = 'deleted' where id = ?").run(list.entries[0].id);
+  const restored = await documentRepository.transaction(scope, (work) => work.markRestored(list.entries[0].id));
+  assert.equal(restored.position, 0);
 });
 
 const id = "b0fae922-900b-4f3a-8bc9-3bd7529aa2e1";
 const origin = "http://localhost:3000";
-const path = "/api/documents";
+const path = "/api/workspaces/team/projects/project/documents";
+const target = { userId: "owner", slug: "team", projectId: "project" };
 
 test("document contents accept a wrapped Request with Content-Length", async () => {
   const contents = [{ id, body: "Document body" }];
   const app = createTestApp({
     loadContents: async (owner, ids) => {
-      assert.equal(owner, "owner");
+      assert.deepEqual(owner, target);
       assert.deepEqual(ids, [id]);
       return contents;
     },
@@ -91,7 +108,8 @@ function createTestApp(service, authUrl) {
   if (authUrl === undefined) delete process.env.BETTER_AUTH_URL;
   else process.env.BETTER_AUTH_URL = authUrl;
   try {
-    return new Hono().route(path, createDocumentRoutes(service, async () => "owner"));
+    return new Hono().route("/api/workspaces/:slug/projects/:projectId/documents",
+      createDocumentRoutes(service, async () => ({ id: "owner", email: "owner@example.com", emailVerified: true })));
   } finally {
     if (previous === undefined) delete process.env.BETTER_AUTH_URL;
     else process.env.BETTER_AUTH_URL = previous;
@@ -167,6 +185,18 @@ test("JSON routes reject non-JSON requests including an empty trash restore", as
   assert.equal(response.status, 200);
 });
 
+test("malformed JSON is the client's mistake while an unexpected failure is a server error", async (context) => {
+  const log = context.mock.method(console, "error", () => {});
+  const request = testRoutes({ loadContents: async () => { throw new Error("database is down"); } });
+  const post = (body) => request("/contents", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  const malformed = await post("{bad");
+  assert.equal(malformed.status, 400);
+  assert.equal(typeof (await malformed.json()).error, "string");
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal((await post(JSON.stringify({ ids: [id] }))).status, 500);
+  assert.equal(log.mock.callCount(), 1);
+});
+
 test("oversized JSON is rejected before parsing with or without Content-Length", async () => {
   const request = testRoutes();
   const body = "x".repeat(2 * 1024 * 1024 + 1);
@@ -190,7 +220,7 @@ test("saving accepts a 512 KiB body even when JSON escaping doubles its size", a
   const body = "\\".repeat(512 * 1024);
   const content = { title: "Escaped content", body };
   const request = testRoutes({ save: async (owner, documentId, revision, requestId, saved) => {
-    assert.deepEqual([owner, documentId, revision, requestId, saved], ["owner", id, 1, id, content]);
+    assert.deepEqual([owner, documentId, revision, requestId, saved], [target, id, 1, id, content]);
     return { status: "saved", entry: { id, ...saved, revision: 2 } };
   } });
   const save = (body) => request("/" + id, {
@@ -201,6 +231,22 @@ test("saving accepts a 512 KiB body even when JSON escaping doubles its size", a
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { id, ...content, revision: 2 });
   assert.equal((await save(body + "x")).status, 400);
+});
+
+test("saving a moved document tells the client where it went", async (context) => {
+  const project = { id: "other", name: "Other project" };
+  const service = createDocumentService({
+    transaction: async (_scope, work) => work({ lockDocument: async () => undefined, findMovedProject: async () => project }),
+  }, { edit: async () => ({ workspace: { id: "workspace" } }) }, { find: async () => ({ id: "project" }) });
+  const request = testRoutes(service);
+  context.mock.method(globalThis, "fetch", (_url, options) => request("/" + id, options));
+  await assert.rejects(requestDocuments("/" + id, {
+    method: "PUT", body: JSON.stringify({ title: "Title", body: "", baseRevision: 1, requestId: id }),
+  }), (error) => {
+    assert.equal(error.status, 404);
+    assert.deepEqual(error.movedTo, project);
+    return true;
+  });
 });
 
 test("saving accepts sixfold JSON escaping but still limits the request stream", async () => {
