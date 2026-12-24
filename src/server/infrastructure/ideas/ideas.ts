@@ -1,9 +1,9 @@
-import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, lte, inArray, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { ideaAuthorColors as colors, ideaBoards as boards, ideaEdges as edges, ideaFolders as folders,
   ideaGroups as groups, ideaNodes as nodes, ideaOperations as operations, projects, member, organization } from "@/db/schema";
 import type { Board, IdeaScope, Item } from "../../domain/ideas/ideas";
-import { conflict, decide, type BoardScope, type Collaboration, type Directory, type Snapshot } from "../../domain/ideas/operations";
+import { conflict, decide, deletionTargets, type BoardScope, type Collaboration, type Directory, type Snapshot } from "../../domain/ideas/operations";
 import { OperationError } from "../../domain/workspaces/errors";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -85,10 +85,9 @@ export const ideaRepository: Collaboration = {
     }
     const now = new Date();
     if (action === "delete") {
-      const ids = new Set([id]);
-      for (const key of ids) for (const f of files) if (f.parent === key) ids.add(f.id);
+      const ids = deletionTargets(files, id, input.expectedIds);
       for (const t of [boards, folders]) await tx.update(t).set({ deletedAt: now, updatedAt: now })
-        .where(and(active(t, s), inArray(t.id, [...ids])));
+        .where(and(active(t, s), inArray(t.id, ids)));
     } else {
       const order = files.filter(f => f.id !== id);
       const at = Math.min(position ?? (old ? files.indexOf(old) : files.length), order.length);
@@ -159,6 +158,9 @@ export const ideaRepository: Collaboration = {
     }
     await tx.update(boards).set({ revision: diff.revision, updatedAt: now }).where(selected(s));
     await tx.insert(operations).values({ boardId, actorId: userId, operationId: op.operationId, revision: diff.revision, diff });
+    const cutoff = diff.revision - 500;
+    if (cutoff > 0) await tx.delete(operations)
+      .where(and(eq(operations.boardId, boardId), lte(operations.revision, cutoff)));
     return diff;
   }),
   async history(s, since) {
@@ -168,11 +170,12 @@ export const ideaRepository: Collaboration = {
     return rows.map(r => r.diff);
   },
   async contains(s, node) {
-    const [b] = await db.select({ id: boards.id }).from(boards).where(selected(s));
+    const [b] = await db.select({ revision: boards.revision }).from(boards).where(selected(s));
     if (!b) throw missing();
     if (node) {
       const [n] = await db.select({ id: nodes.id }).from(nodes).where(and(eq(nodes.boardId, s.boardId), eq(nodes.id, node)));
       if (!n) conflict();
     }
+    return b.revision;
   },
 };

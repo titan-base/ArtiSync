@@ -23,9 +23,20 @@ export type EventDiff = Pick<Board, "nodes" | "groups" | "edges"> & {
 export type Snapshot = Board & { revision: number; authorColors: Colors };
 export type Directory = { files: Item[]; authorColors: Colors };
 export type FileChange = {
-  kind: Item["kind"]; id: string; action: "create" | "patch" | "delete";
+  kind: Item["kind"]; id: string;
   name?: string; parent?: string | null; position?: number;
-};
+} & ({ action: "create" | "patch" } | { action: "delete"; expectedIds: string[] });
+
+export function deletionTargets(files: Item[], id: string, expectedIds: string[]) {
+  const ids = new Set([id]);
+  for (const key of ids) for (const file of files) if (file.parent === key) ids.add(file.id);
+  const expected = new Set(expectedIds);
+  if (ids.size !== expected.size || [...ids].some(key => !expected.has(key))) {
+    throw new OperationError("conflict", "削除対象の構成が変更されました。最新の状態を確認してやり直してください。");
+  }
+  return [...ids];
+}
+
 export type BoardScope = IdeaScope & { boardId: string };
 export type Participant = { userId: string; editingNodeId: string | null };
 export interface Collaboration {
@@ -35,7 +46,7 @@ export interface Collaboration {
   board(scope: BoardScope): Promise<Snapshot>;
   apply(scope: BoardScope, input: Operation): Promise<EventDiff>;
   history(scope: BoardScope, since: number): Promise<EventDiff[]>;
-  contains(scope: BoardScope, node: string | null): Promise<void>;
+  contains(scope: BoardScope, node: string | null): Promise<number>;
 }
 export interface Realtime {
   join(key: string, user: string, tab: string, notify: () => void): () => void;

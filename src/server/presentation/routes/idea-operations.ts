@@ -24,3 +24,4 @@ export const patch = z.object({ name: projectName.optional(), parent: id.nullish
 export const create = patch.extend({ id: id.default(() => crypto.randomUUID()), name: projectName });
 export const presence = z.object({ editingNodeId: id.nullable(), tab: id.optional() });
 export const query = z.object({ since: z.coerce.number().int().min(0).max(2147483647).default(0), tab: id.optional() });
+export const deletion = z.object({ expectedIds: z.array(id).min(1).max(1000) });

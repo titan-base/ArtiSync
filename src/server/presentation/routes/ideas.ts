@@ -1,20 +1,15 @@
 import { streamSSE } from "hono/streaming";
 import { NodeConflict } from "../../domain/ideas/operations";
 import { OperationError } from "../../domain/workspaces/errors";
-import { operation, patch, create, presence, query } from "./idea-operations";
+import { operation, patch, create, deletion, presence, query } from "./idea-operations";
 import { Hono, type Context } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
-import { maxProjectBytes, tree } from "@/lib/ideas";
+import { maxProjectBytes } from "@/lib/ideas";
 import { BoardDeleted, type createIdeaService, type IdeaTarget } from "../../application/ideas/ideas";
 import { guardMutations, handleOperationError, requestLimit, requireUser, type GetRequestUser, type UserEnv } from "../request-guards";
 
 const saveLimit = requestLimit(maxProjectBytes, "保存リクエストのサイズが上限（2 MiB）を超えています。");
-const saveInput = z.object({
-  files: tree,
-  revision: z.int().nonnegative().max(2147483646),
-  operation: z.uuid(),
-});
 
 // /workspaces/:slug/projects/:projectId/ideas の下に置く。
 function requestTarget(c: Context<UserEnv>): IdeaTarget {
@@ -46,8 +41,8 @@ export function createIdeaRoutes(service: ReturnType<typeof createIdeaService>, 
       c.json(await service.change(requestTarget(c), { kind, action: "create", ...c.req.valid("json") })));
     routes.patch(item, zValidator("json", patch), async c =>
       c.json(await service.change(requestTarget(c), { kind, action: "patch", id: c.req.param(kind + "Id")!, ...c.req.valid("json") })));
-    routes.delete(item, async c =>
-      c.json(await service.change(requestTarget(c), { kind, action: "delete", id: c.req.param(kind + "Id")! })));
+    routes.delete(item, zValidator("json", deletion), async c =>
+      c.json(await service.change(requestTarget(c), { kind, action: "delete", ...c.req.valid("json"), id: c.req.param(kind + "Id")! })));
   }
   routes.get("/tree", async c => c.json(await service.tree(requestTarget(c))));
   routes.get("/boards/:boardId", async c => c.json(await service.board(requestTarget(c), c.req.param("boardId"))));
@@ -86,7 +81,11 @@ export function createIdeaRoutes(service: ReturnType<typeof createIdeaService>, 
           pending = false;
           if ((await getUser(c.req.raw.headers))?.id !== target.userId)
             throw new OperationError("not-found", "セッションが終了しました。");
-          const { events, presence } = await room.read(cursor);
+          const { events, presence, resync } = await room.read(cursor);
+          if (resync) {
+            await stream.writeSSE({ event: "resync", data: "{}" });
+            return;
+          }
           for (const diff of events) {
             await stream.writeSSE({ event: "operation", id: String(diff.revision), data: JSON.stringify(diff) });
             cursor = diff.revision;
@@ -118,18 +117,5 @@ export function createIdeaRoutes(service: ReturnType<typeof createIdeaService>, 
     return response;
   });
 
-  if (service.legacy) routes
-    .get("/", async (c) => c.json(await service.get(requestTarget(c))))
-    .put("/", zValidator("json", saveInput), async (c) => {
-      const result = await service.save(requestTarget(c), c.req.valid("json"));
-      if (result.status === "conflict") {
-        return c.json({
-          error: "別の画面またはメンバーによって更新されました。",
-          files: result.files,
-          revision: result.revision,
-        }, 409);
-      }
-      return c.json({ files: result.files, revision: result.revision }, 200);
-    });
   return routes;
 }
