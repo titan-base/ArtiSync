@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef } from "react";
 import type { Board, Idea } from "@/lib/ideas";
 
-export function IdeaConflict({ draft, latest, board, canEdit, busy, resolve }: {
-  draft: Idea; latest?: Idea; board?: Board; canEdit: boolean; busy?: boolean; resolve: (keep: boolean) => void;
+export function IdeaConflict({ draft, latest, link, board, canEdit, busy, resolve }: {
+  draft: Idea; latest?: Idea; link?: Board["edges"][number]; board?: Board; canEdit: boolean; busy?: boolean; resolve: (keep: boolean) => void;
 }) {
+  const destination = link?.source === draft.id ? link.target : link?.source;
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -27,6 +28,7 @@ export function IdeaConflict({ draft, latest, board, canEdit, busy, resolve }: {
     <div className="grid gap-3 sm:grid-flow-col sm:auto-cols-fr">
       {latest && details("最新版", latest)}{details("自分の入力", draft)}
     </div>
+    {link && <p className="mt-3 break-all">追加予定の接続先　{board?.nodes.find(n => n.id === destination)?.title ?? "削除済み"}</p>}
     <div className="mt-4 flex flex-wrap justify-end gap-2">
       <button onClick={() => resolve(false)}>自分の変更を破棄</button>
       {canEdit && <button className="primary" disabled={busy} onClick={() => resolve(true)}>

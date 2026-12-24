@@ -1,12 +1,13 @@
 import type { Board, Idea, Item } from "@/lib/ideas";
 import type { Colors, Directory, EventDiff, FileChange, Participant, Snapshot } from "@/server/domain/ideas/operations";
-import { mergeDiff, plan, revisionAction, type Pending } from "./board-changes";
+import { connect } from "./connections";
+import { dependsOnNode, mergeDiff, plan, revisionAction, type Pending } from "./board-changes";
 
 export const ideaAccessChanged = "artisync:ideas:access-changed";
-export type Conflict = { boardId: string; draft: Idea; latest?: Idea };
+export type Conflict = { boardId: string; draft: Idea; latest?: Idea; link?: Board["edges"][number] };
 type State = {
   files: Item[]; colors: Colors; participants?: Participant[]; conflict?: Conflict;
-  boardRemoved?: string; checking?: boolean;
+  pending: boolean; boardRemoved?: string; checking?: boolean;
   offline: boolean; changing: boolean; loading: boolean; denied: boolean; hidden: boolean; status: string;
 };
 const json = (body: unknown, method = "POST") => ({
@@ -39,7 +40,7 @@ export class BoardSession {
       this.confirmed.set(seed.id, this.initial);
     }
     const loading = !this.initial && seed?.kind === "board" && !seed.nodes.length;
-    this.state = { files, colors, changing: false, offline: false, loading, denied: false, hidden: false, status: "保存済み" };
+    this.state = { files, colors, pending: false, changing: false, offline: false, loading, denied: false, hidden: false, status: "保存済み" };
   }
   subscribe = (notify: () => void) => {
     this.listeners.add(notify);
@@ -48,6 +49,7 @@ export class BoardSession {
   snapshot = () => this.state;
   private set(patch: Partial<State>) {
     this.state = { ...this.state, ...patch };
+    this.state.pending = this.queue.length > 0 || this.state.changing || !!this.state.conflict;
     this.listeners.forEach(listener => listener());
   }
   private url(id: string) { return this.base + "/boards/" + id; }
@@ -74,7 +76,7 @@ export class BoardSession {
     this.timer = setTimeout(() => this.load(), 2000);
   };
   private warn = (event: BeforeUnloadEvent) => {
-    if (this.queue.length || this.state.changing || this.state.conflict) event.preventDefault();
+    if (this.state.pending) event.preventDefault();
   };
   start(id: string | undefined, canEdit: boolean) {
     this.tab ||= crypto.randomUUID();
@@ -152,7 +154,7 @@ export class BoardSession {
     if (!this.running || this.state.changing || this.state.hidden) return;
     try {
       if (this.state.checking && this.state.conflict) {
-        await this.checkConflict(this.state.conflict);
+        await this.refreshBoard(this.state.conflict.boardId, this.state.conflict);
         if (generation !== this.generation) return;
       }
       let value: Directory | Snapshot | undefined = seed;
@@ -182,6 +184,11 @@ export class BoardSession {
         this.timer = setTimeout(this.fail, 20000);
       };
       heartbeat();
+      source.addEventListener("resync", () => {
+        if (source !== this.source) return;
+        this.set({ loading: true });
+        void this.load();
+      });
       source.addEventListener("ping", () => { if (source === this.source) heartbeat(); });
       source.addEventListener("board-deleted", () => {
         if (source !== this.source) return;
@@ -271,10 +278,9 @@ export class BoardSession {
     this.queue = this.queue.filter(p => p.op.operationId !== diff.operationId);
     this.render(board.id);
   }
-  private async checkConflict(problem: Conflict) {
-    const { boardId, draft } = problem;
+  private async refreshBoard(boardId: string, problem?: Conflict) {
     const generation = this.generation;
-    const current = () => this.state.conflict === problem && generation === this.generation;
+    const current = () => generation === this.generation && this.confirmed.has(boardId);
     try {
       const res = await fetch(this.url(boardId), { cache: "no-store", signal: AbortSignal.timeout(15000) });
       if (!current()) return;
@@ -296,8 +302,31 @@ export class BoardSession {
         }
       }
       this.render(boardId);
-      this.set({ checking: false, conflict: { ...problem, latest: this.confirmed.get(boardId)?.nodes.find(n => n.id === draft.id) } });
+      // 取得中に破棄された場合も確定状態だけ更新し、ダイアログは開き直さない。
+      if (problem && this.state.conflict === problem) {
+        const latest = this.confirmed.get(boardId)?.nodes.find(n => n.id === problem.draft.id);
+        this.set({ checking: false, conflict: { ...problem, latest } });
+      }
     } catch { if (current()) this.fail(); }
+  }
+  // 失敗した操作が進めるはずだった版を、別の利用者の同じ版と取り違えない。
+  private detach(head: Pending, draft: Idea): Conflict {
+    const problem: Conflict = { boardId: head.boardId, draft, link: head.op.link };
+    const affected = new Set(head.preview.nodes.map(n => n.id));
+    affected.add(draft.id);
+    this.queue = this.queue.filter(item => {
+      if (item.boardId !== head.boardId || ![...affected].some(id => dependsOnNode(item.op, id))) return true;
+      for (const n of item.preview.nodes) affected.add(n.id);
+      if (item.draft?.id === draft.id) problem.draft = item.draft;
+      const op = item.op;
+      const edge = op.type === "connect-edge" ? op.edge : op.link;
+      if (edge && (edge.source === draft.id || edge.target === draft.id)) problem.link = edge;
+      if (op.type === "disconnect-edge" && problem.link &&
+          [op.edge.source, op.edge.target].every(id => id === problem.link?.source || id === problem.link?.target))
+        problem.link = undefined;
+      return false;
+    });
+    return problem;
   }
   private allowed() {
     return this.running && !this.state.checking && this.writable && !this.state.offline && !this.state.loading && !this.state.denied && !this.state.changing;
@@ -331,16 +360,21 @@ export class BoardSession {
       else if (res.status >= 500) return this.fail();
       else {
         this.queue = this.queue.filter(p => p !== head);
-        this.render(boardId);
         if (head.draft && (result.code === "node-deleted" || (result.code === "node-conflict" && result.latest?.id === head.draft.id))) {
-          const conflict = { boardId, draft: head.draft, latest: result.latest };
+          const conflict = this.detach(head, head.draft);
+          conflict.latest = result.latest;
+          this.render(boardId);
           this.set({ conflict, checking: true });
-          return await this.checkConflict(conflict);
+          return await this.refreshBoard(boardId, conflict);
         }
+        this.queue = this.queue.filter(item => item.boardId !== boardId);
+        this.render(boardId);
         this.set({ status: "操作が競合したため、最新の状態を表示します" });
         if (this.active === boardId) {
           this.set({ loading: true });
           void this.load();
+        } else {
+          await this.refreshBoard(boardId);
         }
       }
     } catch { if (this.writable && this.queue.includes(head)) this.fail(); }
@@ -355,14 +389,22 @@ export class BoardSession {
     if (!problem) return;
     if (keep) {
       if (!this.allowed()) return;
-      const { boardId, draft, latest } = problem;
+      const { boardId, draft, link } = problem;
       const board = this.confirmed.get(boardId);
       if (!board) return;
+      const latest = board.nodes.find(n => n.id === draft.id);
       const group = board.groups.some(g => g.id === draft.group) ? draft.group : null;
       const node = { ...draft, group, x: latest?.x ?? draft.x, y: latest?.y ?? draft.y,
         id: latest?.id ?? crypto.randomUUID(), version: latest?.version };
-      const base = { ...board, nodes: board.nodes.filter(n => n.id !== draft.id).concat(latest ?? []) };
-      const pending = plan(base, { ...base, nodes: base.nodes.filter(n => n.id !== draft.id).concat(node) });
+      const nodes = latest ? board.nodes.map(n => n.id === draft.id ? node : n) : [...board.nodes, node];
+      let edges = board.edges;
+      if (link) {
+        const source = link.source === draft.id ? node.id : link.source;
+        const target = link.target === draft.id ? node.id : link.target;
+        if (nodes.some(n => n.id === source) && nodes.some(n => n.id === target))
+          edges = connect(edges, { ...link, source, target });
+      }
+      const pending = plan(board, { ...board, nodes, edges });
       if (pending) this.queue.unshift(pending);
       this.render(boardId);
     }
@@ -380,10 +422,15 @@ export class BoardSession {
     try {
       const { kind, id, action, ...fields } = input;
       const path = this.base + "/" + kind + "s" + (action === "create" ? "" : "/" + id);
-      const res = await fetch(path, action === "delete" ? { method: "DELETE", signal: AbortSignal.timeout(15000) } :
+      const res = await fetch(path, action === "delete" ? json({ expectedIds: input.expectedIds }, "DELETE") :
         json({ id, ...fields }, action === "create" ? "POST" : "PATCH"));
       if (res.status === 404) { await this.readTree(); return false; }
       if ([401,403].includes(res.status)) { this.revoke(res.status); return false; }
+      if (res.status === 409 && action === "delete") {
+        await this.readTree();
+        this.set({ boardRemoved: undefined, status: "配下の構成が変更されたため削除を中止しました。もう一度確認してください" });
+        return false;
+      }
       if (!res.ok) { this.set({ status: "変更できませんでした" }); return false; }
       this.directory(await res.json());
       this.set({ boardRemoved: undefined, status: "保存済み" });

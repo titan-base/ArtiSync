@@ -29,6 +29,20 @@ export function revisionAction(id: string, revision: number, event: EventDiff) {
 
 export type Pending = { boardId: string; op: Operation; preview: EventDiff; draft?: Idea };
 
+export function dependsOnNode(op: Operation, id: string) {
+  const touches = (edge: Board["edges"][number]) => edge.source === id || edge.target === id;
+  if (op.moves?.some(n => n.id === id) || (op.link && touches(op.link))) return true;
+  switch (op.type) {
+    case "update-node": return op.node.id === id;
+    case "move-nodes":
+    case "delete-nodes":
+    case "create-group": return op.nodes.some(n => n.id === id);
+    case "connect-edge":
+    case "disconnect-edge": return touches(op.edge);
+    default: return false;
+  }
+}
+
 // Canvas の一回の確定を、付随する座標補正も含む一つの操作にする。
 export function plan(before: Board, after: Board, ungroup?: string): Pending | undefined {
   const old = index(before.nodes), next = index(after.nodes);
