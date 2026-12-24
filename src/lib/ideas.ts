@@ -7,6 +7,8 @@ export const maxProjectBytes = 2 * 1024 * 1024;
 export const projectName = label(100);
 export const idea = z.object({
   id: z.uuid(),
+  version: z.int().positive().optional(),
+  authorId: text.min(1).max(128).optional(),
   title: label(100),
   body: text.max(2000, "内容は2000文字以内で入力してください"),
   category: text.trim().max(30, "分類は30文字以内で入力してください").transform(v => v === "未分類" ? "" : v),
@@ -27,7 +29,7 @@ export const tree = z.array(z.discriminatedUnion("kind", [
     kind: z.literal("board"),
     nodes: z.array(idea).max(3000),
     groups: z.array(z.object({
-      id: z.uuid(), name: groupName, parent: z.uuid().nullish(),
+      version: z.int().positive().optional(), id: z.uuid(), name: groupName, parent: z.uuid().nullish(),
     })).max(1000),
     edges: z.array(z.object({
       source: z.uuid(),
