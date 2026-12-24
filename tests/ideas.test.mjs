@@ -7,12 +7,11 @@ const hooks = registerTypeScriptHooks();
 const { descendants, moveItem } = await import("../src/features/ideas/files.ts");
 const { groupFrames, groupSelection, moveMembers, pruneGroups, ungroup } = await import("../src/features/ideas/groups.ts");
 const { tree, idea, maxProjectBytes, projectName } = await import("../src/lib/ideas.ts");
-const { stampAuthors } = await import("../src/server/domain/ideas/ideas.ts");
 const { createIdeaService } = await import("../src/server/application/ideas/ideas.ts");
 const { createWorkspaceAccess } = await import("../src/server/application/workspaces/access.ts");
 const { createIdeaRoutes } = await import("../src/server/presentation/routes/ideas.ts");
 const { connect, linked } = await import("../src/features/ideas/connections.ts");
-const { decide } = await import("../src/server/domain/ideas/operations.ts");
+const { decide, deletionTargets } = await import("../src/server/domain/ideas/operations.ts");
 const { createRealtime } = await import("../src/server/infrastructure/ideas/realtime.ts");
 const { OperationError } = await import("../src/server/domain/workspaces/errors.ts");
 hooks.deregister();
@@ -40,7 +39,6 @@ function createTestIdeaApp(collaboration, realtime) {
     [`${teamWs.id}:${teamProjectId}`, { id: teamProjectId, name: "文化祭アプリ", position: 0 }],
     [`${personalWs.id}:${personalProjectId}`, { id: personalProjectId, name: "個人案", position: 0 }],
   ]);
-  const store = new Map();
 
   const access = createWorkspaceAccess({
     async findMembership(userId, slug) { return memberships.get(`${userId}:${slug}`); },
@@ -48,32 +46,7 @@ function createTestIdeaApp(collaboration, realtime) {
   const projects = {
     async find(workspaceId, projectId) { return projectMap.get(`${workspaceId}:${projectId}`); },
   };
-  const repository = {
-    async find({ workspaceId, projectId }) { return store.get(`${workspaceId}:${projectId}`); },
-    async save({ workspaceId, projectId }, input, prepare) {
-      const key = `${workspaceId}:${projectId}`;
-      const existing = store.get(key);
-      if (!existing) {
-        if (input.revision !== 0) return { status: "conflict", files: [], revision: 0 };
-        const files = prepare(undefined);
-        const next = { files, revision: 1, operation: input.operation };
-        store.set(key, next);
-        return { status: "saved", files, revision: 1 };
-      }
-      if (existing.revision === input.revision) {
-        const files = prepare({ files: existing.files, revision: existing.revision });
-        const next = { files, revision: existing.revision + 1, operation: input.operation };
-        store.set(key, next);
-        return { status: "saved", files, revision: next.revision };
-      }
-      if (existing.operation === input.operation && existing.revision === input.revision + 1) {
-        return { status: "saved", files: existing.files, revision: existing.revision };
-      }
-      return { status: "conflict", files: existing.files, revision: existing.revision };
-    },
-  };
-
-  const service = createIdeaService(collaboration ?? repository, access, projects, realtime);
+  const service = createIdeaService(collaboration, access, projects, realtime);
   const routes = createIdeaRoutes(service, async (headers) => {
     const uid = headers.get("x-user");
     return uid ? { id: uid, name: uid, email: `${uid}@example.com`, emailVerified: true } : null;
@@ -158,80 +131,6 @@ test("循環・ボード配下への移動と別ボードの接続先を拒否",
   assert.ok(!tree.safeParse([{ ...board, edges: [edge, { source: second.id, target: node.id }] }]).success);
 });
 
-test("ワークスペース所属・ロール権限・プロジェクト境界・冪等再送・競合検知を検証する", async () => {
-  const { app, teamProjectId, personalProjectId } = createTestIdeaApp();
-  const teamUrl = `/workspaces/team-slug/projects/${teamProjectId}/ideas`;
-  const crossUrl = `/workspaces/team-slug/projects/${personalProjectId}/ideas`;
-  const input = { files: [board], revision: 0, operation: id() };
-
-  const get = (url, user = "") => app.request(url, { headers: user ? { "x-user": user } : {} });
-  const put = (url, user = "", data = input) => app.request(url, {
-    method: "PUT",
-    headers: { "content-type": "application/json", ...(user ? { "x-user": user } : {}) },
-    body: JSON.stringify(data),
-  });
-
-  // 未ログインは 401
-  assert.equal((await get(teamUrl)).status, 401);
-  assert.equal((await put(teamUrl)).status, 401);
-  // 非メンバーは 404
-  assert.equal((await get(teamUrl, "outsider")).status, 404);
-  assert.equal((await put(teamUrl, "outsider")).status, 404);
-  // チーム slug × 個人用プロジェクト ID の組み合わせは 404
-  assert.equal((await get(crossUrl, "alice")).status, 404);
-  assert.equal((await put(crossUrl, "alice")).status, 404);
-  // observer は閲覧可能だが保存は 403
-  assert.equal((await get(teamUrl, "viewer")).status, 200);
-  assert.equal((await put(teamUrl, "viewer")).status, 403);
-
-  // member 以上は保存でき、同じ操作 ID の再送は版を進めず成功
-  const first = await put(teamUrl, "alice");
-  assert.equal(first.status, 200);
-  const firstJson = await first.json();
-  assert.equal(firstJson.revision, 1);
-  assert.deepEqual(firstJson.files[0].nodes.map(n => n.authorId), ["alice", "alice"]);
-
-  const retry = await put(teamUrl, "alice");
-  assert.equal(retry.status, 200);
-  assert.equal((await retry.json()).revision, 1);
-
-  // 別操作の古い版は 409 で最新版を返す
-  const conflict = await put(teamUrl, "bob", { ...input, operation: id() });
-  assert.equal(conflict.status, 409);
-  const conflictJson = await conflict.json();
-  assert.equal(conflictJson.revision, 1);
-});
-
-test("提案者IDは作成時にサーバーが付与し、別メンバーが編集しても維持される", async () => {
-  const { service, teamProjectId } = createTestIdeaApp();
-  const aliceTarget = { userId: "alice", slug: "team-slug", projectId: teamProjectId };
-  const bobTarget = { userId: "bob", slug: "team-slug", projectId: teamProjectId };
-
-  // alice が作成（偽装した authorId を送っても alice に固定される）
-  const firstBoard = { ...board, nodes: [{ ...node, authorId: "spoofed" }], edges: [] };
-  const saved1 = await service.save(aliceTarget, { files: [firstBoard], revision: 0, operation: id() });
-  assert.equal(saved1.status, "saved");
-  assert.equal(saved1.files[0].nodes[0].authorId, "alice");
-
-  // bob が alice の案を編集し、自分の案を追加する
-  const bobNode = { ...second, title: "bobの案" };
-  const editedBoard = {
-    ...firstBoard,
-    nodes: [
-      { ...saved1.files[0].nodes[0], title: "編集済み", category: "企画", authorId: "bob" },
-      bobNode,
-    ],
-  };
-  const saved2 = await service.save(bobTarget, { files: [editedBoard], revision: 1, operation: id() });
-  assert.equal(saved2.status, "saved");
-  assert.equal(saved2.files[0].nodes[0].authorId, "alice");
-  assert.equal(saved2.files[0].nodes[1].authorId, "bob");
-
-  // 単体関数としての stampAuthors も既存提案者を保持する
-  const stamped = stampAuthors(saved2.files, saved2.files, "outsider");
-  assert.deepEqual(stamped[0].nodes.map(n => n.authorId), ["alice", "bob"]);
-});
-
 test("分類の正規化、NUL文字、配列上限を検査する", () => {
   assert.equal(idea.parse({ ...node, category: " 未分類 " }).category, "");
   assert.equal(idea.parse({ ...node, category: " 通知 " }).category, "通知");
@@ -256,14 +155,17 @@ test("分類の正規化、NUL文字、配列上限を検査する", () => {
   }
 });
 
-test("PUTで送信元、メディアタイプ、実サイズ、NUL文字、Cache-Control を確認する", async () => {
+test("操作APIで送信元、メディアタイプ、実サイズ、NUL文字、Cache-Control を確認する", async () => {
   const authOrigin = process.env.BETTER_AUTH_URL ? new URL(process.env.BETTER_AUTH_URL).origin : "http://localhost";
-  const { app, teamProjectId } = createTestIdeaApp();
-  const url = `/workspaces/team-slug/projects/${teamProjectId}/ideas`;
-  const data = { files: [board], revision: 0, operation: id() };
+  const { app, teamProjectId, a } = collaborative();
+  const url = "/workspaces/team-slug/projects/" + teamProjectId + "/ideas/boards/" + a + "/operations";
+  const data = createNode(node);
+  assert.equal((await app.request(url, { method: "POST" })).status, 401);
+  assert.equal((await app.request(url, { method: "POST", headers: { "x-user": "outsider",
+    "content-type": "application/json" }, body: JSON.stringify(data) })).status, 404);
   const send = async (headers = {}, body = JSON.stringify(data)) => {
     const response = await app.request(url, {
-      method: "PUT",
+      method: "POST",
       headers: { "x-user": "alice", "content-type": "application/json; charset=utf-8", ...headers },
       body,
     });
@@ -275,7 +177,7 @@ test("PUTで送信元、メディアタイプ、実サイズ、NUL文字、Cache
   assert.equal((await send({ "content-type": "text/plain" })).status, 415);
   assert.equal((await send({ "content-length": String(maxProjectBytes + 1) })).status, 413);
   assert.equal((await send({ "content-length": "1" }, " ".repeat(maxProjectBytes) + "{}")).status, 413);
-  assert.equal((await send({}, JSON.stringify({ ...data, files: [{ ...board, name: "a\0" }] }))).status, 400);
+  assert.equal((await send({}, JSON.stringify({ ...data, node: { ...node, title: "a\0" } }))).status, 400);
   const ok = await send({ origin: authOrigin, "sec-fetch-site": "same-origin" });
   assert.equal(ok.status, 200);
 });
@@ -305,6 +207,7 @@ function collaborative() {
     async tree() { return { files: [...boards.values()], authorColors: {} }; },
     async contains({ boardId, projectId }) {
       if (!boards.has(boardId) || projectId !== teamProjectId) throw new OperationError("not-found", "missing");
+      return boards.get(boardId).revision;
     },
     async apply(scope, op) {
       await this.contains(scope);
@@ -329,7 +232,7 @@ function collaborative() {
     body: JSON.stringify({ operationId: id(), ...op }),
   });
   const stream = (since, user = "alice") => app.request(path(a) + "/stream?since=" + since, { headers: { "x-user": user } });
-  return { a,b,boards,post,stream,personalProjectId,memberships,realtime,teamProjectId };
+  return { app,a,b,boards,post,stream,personalProjectId,memberships,realtime,teamProjectId };
 }
 const createNode = n => ({ type: "create-node", node: { ...n, authorId: "fake" }, operationId: id() });
 const updateNode = (n, title) => ({ type: "update-node", expectedVersion: 1, node: { ...n, title } });
@@ -469,7 +372,7 @@ test("ツリー操作はプロジェクト内の編集者に限り種別・対�
   const base = "/workspaces/team-slug/projects/" + teamProjectId + "/ideas/";
   const request = (url,method,user="alice")=>app.request(base+url,{method,
     headers:{"x-user":user,"content-type":"application/json"},
-    body:method==="DELETE"?undefined:JSON.stringify({name:"企画",parent:null,position:0})});
+    body:method==="DELETE"?JSON.stringify({expectedIds:[url.split("/").at(-1)]}):JSON.stringify({name:"企画",parent:null,position:0})});
   assert.equal((await request("folders","POST","viewer")).status,403);
   for (const kind of ["folder","board"]) {
     const path = kind+"s";
@@ -478,7 +381,7 @@ test("ツリー操作はプロジェクト内の編集者に限り種別・対�
     assert.equal((await request(path+"/"+key,"PATCH")).status,200);
     assert.equal(calls.at(-1).id,key);
     assert.equal((await request(path+"/"+key,"DELETE")).status,200);
-    assert.deepEqual(calls.at(-1),{kind,id:key,action:"delete"});
+    assert.deepEqual(calls.at(-1),{kind,id:key,action:"delete",expectedIds:[key]});
   }
 });
 
@@ -502,4 +405,38 @@ test("SSE のプレゼンスに変化がなければ ping を送り、ボード�
 test("未採番の提案者色を差分に undefined として含めない",()=>{
   const diff = decide({...board,nodes:[],edges:[],revision:0,authorColors:{}},createNode(node),"alice");
   assert.deepEqual(diff.authorColors,{});
+});
+
+test("確認後にフォルダ配下へ移動したボードは削除されず、再確認後のみ削除できる", async () => {
+  const files = [{ ...folder }, { ...board, parent: folder.id }];
+  const { app, teamProjectId } = createTestIdeaApp({
+    async change(scope, input) {
+      const ids = deletionTargets(files, input.id, input.expectedIds);
+      for (const f of files) if (ids.includes(f.id)) f.deleted = true;
+      return { files: files.filter(f => !f.deleted), authorColors: {} };
+    },
+  });
+  const url = "/workspaces/team-slug/projects/" + teamProjectId + "/ideas/folders/" + folder.id;
+  const remove = expectedIds => app.request(url, { method: "DELETE",
+    headers: { "x-user": "alice", "content-type": "application/json" }, body: JSON.stringify({ expectedIds }) });
+  assert.equal((await remove([])).status, 400);
+  assert.equal((await remove([folder.id])).status, 409);
+  assert.equal((await remove([folder.id, board.id, id()])).status, 409);
+  assert.ok(files.every(f => !f.deleted));
+  assert.equal((await remove([board.id, folder.id])).status, 200);
+  assert.ok(files.every(f => f.deleted));
+});
+
+test("SSE で履歴が欠落していれば部分的な差分を流さず resync を返す", async () => {
+  for (const events of [[], [{ revision: 2 }]]) {
+    const { app, teamProjectId } = createTestIdeaApp({
+      async contains() { return 501; },
+      async history() { return events; },
+    }, createRealtime());
+    const url = "/workspaces/team-slug/projects/" + teamProjectId + "/ideas/boards/" + board.id + "/stream?since=0";
+    const response = await app.request(url, { headers: { "x-user": "bob" } });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    try { assert.match((await reader.read()).value, /^event: resync/); }
+    finally { await reader.cancel(); }
+  }
 });

@@ -14,12 +14,12 @@ const css = registerHooks({
   },
 });
 const { buildAuthorMap, resolveAuthor, connectedMembers } = await import("../src/features/ideas/authors.ts");
-const { Workspace, IdeaAccessDenied } = await import("../src/features/ideas/components/workspace.tsx");
+const { Workspace, IdeaAccessDenied, guardIdeaNavigation } = await import("../src/features/ideas/components/workspace.tsx");
 const { Canvas } = await import("../src/features/ideas/components/canvas.tsx");
 const { expandDestination } = await import("../src/features/ideas/files.ts");
-const { createSaveQueue } = await import("../src/features/ideas/save-queue.ts");
 const { cardHeight, nextPosition, revealCard } = await import("../src/features/ideas/placement.ts");
 const { groupFrames, groupHierarchy, moveMembers, separateGroups } = await import("../src/features/ideas/groups.ts");
+const { decide } = await import("../src/server/domain/ideas/operations.ts");
 const { BoardSession } = await import("../src/features/ideas/board-session.ts");
 const { plan, mergeDiff, revisionAction } = await import("../src/features/ideas/board-changes.ts");
 const { IdeaConflict } = await import("../src/features/ideas/components/idea-conflict.tsx");
@@ -101,22 +101,6 @@ test("無関係なグループの重なりを便乗して保存しない", () =>
   const nodes = groups.map(({ id }) => ({ id: "n" + id, group: id, x: id === "c" ? 800 : 0, y: 0 }));
   const board = { groups, nodes };
   assert.equal(separateGroups(board, cardHeight, new Set(["c"])), board);
-});
-
-test("送信中のデバウンス追加では応答まで保存中の表示を維持する", async () => {
-  const states = [];
-  const first = Promise.withResolvers();
-  const q = createSaveQueue(0, input => input.revision === 0 ? first.promise : Promise.resolve(new Response()),
-    state => states.push(state));
-  q.enqueue([1], true);
-  const inFlight = q.flush();
-  q.enqueue([2], true);
-  assert.deepEqual(states, ["waiting", "sending"]);
-  first.resolve(new Response());
-  await inFlight;
-  assert.equal(states.at(-1), "waiting");
-  await q.flush();
-  assert.equal(states.at(-1), "idle");
 });
 
 test("重なる兄弟グループだけを離し、親枠と子カードの相対位置を保つ", () => {
@@ -217,44 +201,6 @@ test("実測した高さで長いタイトルとの重なりを避ける", () =>
   assert.equal(cardHeight(card), 130);
   const result = nextPosition([card], { x: 0, y: 0 }, { x: 216, y: 320 });
   assert.equal(result.point.y, 216);
-});
-
-test("連続移動は最新の一件だけ保存し、409/403/404後は明示保存でも再送しない", async () => {
-  for (const [status, expectedState] of [[409, "conflict"], [403, "forbidden"], [404, "not-found"]]) {
-    const requests = [];
-    const states = [];
-    const q = createSaveQueue(3, async input => {
-      requests.push(input);
-      return new Response(null, { status });
-    }, s => states.push(s));
-    q.enqueue([1], true);
-    q.enqueue([2], true);
-    assert.equal(requests.length, 0);
-    await q.flush();
-    assert.equal(states.at(-1), expectedState);
-    q.enqueue([3]);
-    await q.flush();
-    assert.equal(requests.length, 1);
-    assert.deepEqual(requests[0].files, [2]);
-    assert.ok(q.hasChanges());
-  }
-});
-
-test("通信失敗後は同じ操作を再送し、次の内容は新しい版で送る", async () => {
-  const requests = [];
-  const q = createSaveQueue(3, async input => {
-    requests.push(input);
-    if (requests.length === 1) throw new Error("offline");
-    return new Response();
-  }, () => {});
-  q.enqueue([1], true);
-  await q.flush();
-  q.enqueue([2], true);
-  await q.flush();
-  assert.deepEqual(requests[0], requests[1]);
-  assert.equal(requests[2].revision, 4);
-  assert.deepEqual(requests[2].files, [2]);
-  assert.ok(!q.hasChanges());
 });
 
 const uuid = () => crypto.randomUUID();
@@ -515,4 +461,179 @@ test("ボード削除後にフォルダを作成すると削除通知が消え�
   assert.ok(await session.change({ action: "create", kind: "folder", id: folder.id, name: folder.name }));
   assert.equal(session.snapshot().boardRemoved, undefined);
   assert.equal(session.snapshot().status, "保存済み");
+});
+
+for (const mode of ["破棄", "上書き", "削除後の追加", "接続先削除", "逆向き"]) {
+  test("連続更新の競合時に最後の入力と接続を安全に処理する / " + mode, async t => {
+    const other = { ...card, id: uuid(), title: "別" };
+    const target = { ...card, id: uuid(), title: "接続先" };
+    const board = { ...snapshot, nodes: [card, other, target] };
+    const latest = { ...card, version: 2, body: "B" };
+    const gone = mode === "削除後の追加";
+    const edge = { source: card.id, target: target.id };
+    let server = { ...board, authorColors: { alice: 0 }, revision: 3,
+      nodes: [...(gone ? [] : [latest]), other, ...(mode === "接続先削除" ? [] : [target])],
+      edges: mode === "逆向き" ? [{ source: target.id, target: card.id }] : [] };
+    const first = Promise.withResolvers();
+    const requests = [];
+    const { session, streams } = sessionFixture(t, [board], async (url, init) => {
+      if (!init.body) return Response.json(server);
+      const op = JSON.parse(init.body);
+      requests.push(op);
+      if (requests.length === 1) return first.promise;
+      const diff = decide(server, op, "alice");
+      server = { ...mergeDiff(server, diff), revision: diff.revision };
+      return Response.json(diff);
+    });
+    streams[0].ready();
+    function edit(id, title, link) {
+      const current = session.snapshot().files[0];
+      assert.ok(session.commit(current, { ...current,
+        nodes: current.nodes.map(n => n.id === id ? { ...n, title } : n),
+        edges: link ? [edge] : current.edges }));
+    }
+    edit(card.id, "A1", mode !== "上書き");
+    edit(card.id, "A2", mode === "上書き");
+    edit(other.id, "独立");
+    assert.ok(session.snapshot().pending);
+    first.resolve(gone ? Response.json({ code: "node-deleted" }, { status: 404 }) :
+      Response.json({ code: "node-conflict", latest }, { status: 409 }));
+    await tick();
+    const problem = session.snapshot().conflict;
+    assert.equal(problem.draft.title, "A2");
+    assert.deepEqual(problem.link, edge);
+    const html = renderToStaticMarkup(createElement(IdeaConflict, { ...problem, board: server, canEdit: true, resolve() {} }));
+    assert.match(html, /追加予定の接続先/);
+    assert.ok(html.includes(mode === "接続先削除" ? "削除済み" : "接続先"));
+    session.resolve(mode !== "破棄");
+    await tick();
+    assert.equal(requests.at(-1).node.id, other.id);
+    assert.equal(server.nodes.find(n => n.id === other.id).title, "独立");
+    assert.equal(session.snapshot().pending, false);
+    if (mode === "破棄") {
+      assert.equal(requests.length, 2);
+      assert.deepEqual(server.nodes.find(n => n.id === card.id), latest);
+      assert.deepEqual(server.edges, []);
+    } else {
+      assert.equal(requests.length, 3);
+      const retry = requests[1];
+      assert.equal(retry.node.title, "A2");
+      assert.notEqual(retry.operationId, requests[0].operationId);
+      if (gone) {
+        assert.equal(retry.type, "create-node");
+        assert.notEqual(retry.node.id, card.id);
+      } else assert.equal(retry.expectedVersion, 2);
+      if (mode === "接続先削除") assert.equal(retry.link, undefined);
+      else {
+        assert.deepEqual(retry.link, { ...edge, source: retry.node.id });
+        assert.equal(server.edges.length, 1);
+        if (mode === "逆向き") assert.ok(server.edges[0].bidirectional);
+      }
+    }
+  });
+}
+
+test("削除対象の不一致で最新ツリーを取得し、再確認を促す", async t => {
+  const folder = { id: uuid(), kind: "folder", name: "親", parent: null, deleted: false };
+  const moved = { ...snapshot, parent: folder.id };
+  const calls = [];
+  const { session, streams } = sessionFixture(t, [snapshot, folder], async (url, init) => {
+    calls.push([url, init]);
+    return init.method === "DELETE" ? Response.json({}, { status: 409 }) :
+      Response.json({ files: [folder, moved], authorColors: {} });
+  });
+  streams[0].ready();
+  const ok = await session.change({ action: "delete", id: folder.id, kind: "folder", expectedIds: [folder.id] });
+  assert.equal(ok, false);
+  assert.deepEqual(JSON.parse(calls[0][1].body), { expectedIds: [folder.id] });
+  assert.equal(calls[1][0], "/ideas/tree");
+  assert.equal(session.snapshot().files[1].parent, folder.id);
+  assert.match(session.snapshot().status, /削除を中止しました/);
+});
+
+test("入力中・保存待ちのヘッダーリンクは破棄の確定時だけ遷移する", t => {
+  const previous = globalThis.location;
+  globalThis.location = new URL("https://example.org/w/team/p/project/ideas");
+  t.after(() => { globalThis.location = previous; });
+  const urls = [];
+  function click(href, unsaved, modifiers = {}) {
+    let dialog, prevented = false;
+    const anchor = { href, hasAttribute: () => false };
+    guardIdeaNavigation({ button: 0, target: { closest: () => anchor },
+      preventDefault() { prevented = true; }, ...modifiers },
+      unsaved, options => { dialog = options; }, path => urls.push(path));
+    assert.equal(prevented, !!dialog);
+    return dialog;
+  }
+  for (const href of ["/w/team", "/w/team/p/project", "/w/team/p/project/documents"]) {
+    const count = urls.length;
+    assert.equal(click(href, false), undefined);
+    assert.equal(click(href, true, { ctrlKey: true }), undefined);
+    const cancelled = click(href, true);
+    cancelled.cancel?.();
+    assert.equal(urls.length, count);
+    click(href, true).submit();
+    assert.equal(urls.at(-1), href);
+  }
+  assert.equal(click(location.href, true), undefined);
+});
+
+test("resync は古い購読を閉じて最新スナップショットから再開する", async t => {
+  const calls = [];
+  const { session, streams } = sessionFixture(t, [snapshot], async url => {
+    calls.push(url);
+    return Response.json({ ...snapshot, revision: 601, nodes: [{ ...card, title: "再同期済み" }] });
+  });
+  streams[0].ready();
+  streams[0].send("resync");
+  assert.equal(session.snapshot().loading, true);
+  assert.ok(streams[0].closed);
+  await tick();
+  assert.deepEqual(calls, ["/ideas/boards/" + snapshot.id]);
+  assert.match(streams[1].url, /since=601/);
+  streams[1].ready();
+  assert.equal(session.snapshot().files[0].nodes[0].title, "再同期済み");
+  assert.equal(session.snapshot().loading, false);
+});
+
+test("移動が競合したら同じ版に依存した本文更新を送らず、最新ボードを取得する", async t => {
+  const posted = [];
+  const conflict = Promise.withResolvers();
+  const latest = { ...card, body: "他の人の内容", version: 2 };
+  const { session, streams } = sessionFixture(t, [snapshot], async (url, init) => {
+    if (!init.body) return Response.json({ ...snapshot, nodes: [latest], revision: 3 });
+    posted.push(JSON.parse(init.body));
+    return conflict.promise;
+  });
+  streams[0].ready();
+  session.commit(snapshot, { ...snapshot, nodes: [{ ...card, x: 200 }] });
+  const moved = session.snapshot().files[0];
+  session.commit(moved, { ...moved, nodes: [{ ...moved.nodes[0], body: "自分の入力" }] });
+  conflict.resolve(Response.json({ code: "node-conflict", latest }, { status: 409 }));
+  await tick();
+  streams[1].ready();
+  await tick();
+  assert.deepEqual(posted.map(op => op.type), ["move-nodes"]);
+  assert.equal(session.snapshot().pending, false);
+  assert.deepEqual(session.snapshot().files[0].nodes, [latest]);
+});
+
+test("保存中の権限喪失後は後続操作も手動保存も送信しない", async t => {
+  const response = Promise.withResolvers();
+  let requests = 0;
+  const { session, streams } = sessionFixture(t, [snapshot], async () => {
+    requests++;
+    return response.promise;
+  });
+  streams[0].ready();
+  for (const title of ["A1", "A2"]) {
+    const board = session.snapshot().files[0];
+    session.commit(board, { ...board, nodes: [{ ...board.nodes[0], title }] });
+  }
+  response.resolve(Response.json({}, { status: 403 }));
+  await tick();
+  await session.flush();
+  assert.equal(requests, 1);
+  assert.equal(session.snapshot().denied, true);
+  assert.equal(session.snapshot().pending, false);
 });
