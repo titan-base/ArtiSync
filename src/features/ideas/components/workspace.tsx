@@ -1,22 +1,39 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { tree, maxProjectBytes, type Item } from "@/lib/ideas";
-import type { Project } from "@/server/domain/ideas/projects";
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Item } from "@/lib/ideas";
+import { buildAuthorMap, connectedMembers, type IdeaMember } from "../authors";
 import { descendants, expandDestination, moveItem, type Drop } from "../files";
+import { setDetailsOpen, useDetailsOpen } from "../hooks/use-details";
+import { useUnsavedInput } from "../hooks/use-save";
+import { useBoardSync } from "../hooks/use-board-sync";
+import { IdeaConflict } from "./idea-conflict";
 import { ideasPath } from "../paths";
 import { Canvas, type CanvasHandle } from "./canvas";
 import { Popup, useDialog } from "./dialog";
-import { useSave } from "./use-save";
-import { setDetailsOpen, useDetailsOpen } from "./use-details";
 import "./ideas.css";
 
 type Props = {
-  project: Project; author: string; initial?: string; workspaceSlug: string; canEdit?: boolean;
+  workspace: { slug: string; name: string; kind: "personal" | "team" };
+  project: { id: string; name: string; files: Item[]; revision?: number; authorColors?: Record<string, number> };
+  currentUser: IdeaMember;
+  members?: readonly IdeaMember[];
+  initial?: string;
+  canEdit?: boolean;
+  projectTabs?: React.ReactNode;
 };
 
-export function Workspace({ project, author, initial, workspaceSlug, canEdit = true }: Props) {
-  const [files, setFiles] = useState(project.files);
+export function IdeaAccessDenied() {
+  return <main className="ideas items-center justify-center p-6">
+    <section className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+      <h1 role="alert" className="mb-4 text-lg font-semibold">このボードを閲覧する権限がありません</h1>
+      <Link href="/" className="text-teal-800 underline">ダッシュボードへ戻る</Link>
+    </section>
+  </main>;
+}
+
+export function Workspace({ workspace, project, currentUser, members, initial, canEdit = true, projectTabs }: Props) {
   const [active, setActive] = useState(initial);
   const [folder, setFolder] = useState<string | null | undefined>();
   const [collapsed, setCollapsed] = useState<string[]>([]);
@@ -24,17 +41,36 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
   const detailsOpen = useDetailsOpen();
   const canvas = useRef<CanvasHandle>(null);
   const [dirty, setDirty] = useState(false);
+  useUnsavedInput(dirty);
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number }>();
+  const [memberMenu, setMemberMenu] = useState<{ x: number; y: number }>();
   const [drag, setDrag] = useState<string>();
   const [drop, setDrop] = useState<Drop>();
   const { show, dialog } = useDialog();
-  const { enqueue, status, flush, conflict } = useSave(project.id, project.revision);
-  const editable = canEdit && !conflict;
+  const { files, session, status, boardRemoved, checking, offline, loading, changing, denied, hidden, conflict, participants, colors } =
+    useBoardSync(workspace.slug, project, active, canEdit);
   const visible = files.filter(f => !f.deleted);
   const board = visible.find(f => f.id === active && f.kind === "board");
-  const destination = folder === undefined ? board?.parent ?? null : folder;
-  const base = ideasPath(project.id, workspaceSlug);
+  const waiting = board?.kind === "board" && !("revision" in board) && !board.nodes.length;
+  const busy = loading || offline || changing || !!checking || waiting;
+  const editable = canEdit && !denied && !busy;
+  const destination = folder === undefined ? board?.parent ?? null : visible.some(f => f.id === folder) ? folder : null;
+  const base = ideasPath(workspace.slug, project.id);
+  const workspaceHref = "/w/" + encodeURIComponent(workspace.slug);
+  const projectHref = workspaceHref + "/p/" + project.id;
   const historyIndex = useRef(0);
+  const participantList = useMemo(() => members ?? [currentUser], [members, currentUser]);
+  const connected = useMemo(() => participants ? connectedMembers(participantList, participants) :
+    project.authorColors ? [] : participantList, [participants, participantList, project.authorColors]);
+  const authors = useMemo(() => buildAuthorMap([...participantList, ...connected], files, currentUser, colors),
+    [participantList, connected, files, currentUser, colors]);
+  const editors = new Map<string, string>();
+  for (const p of participants ?? []) {
+    if (!p.editingNodeId || p.userId === currentUser.id) continue;
+    const name = authors.get(p.userId)?.name ?? "メンバー";
+    editors.set(p.editingNodeId, [editors.get(p.editingNodeId), name].filter(Boolean).join("、"));
+  }
+  const conflicted = files.find(f => f.id === conflict?.boardId);
   const folders = visible.filter(f => f.kind === "folder").map(f => {
     let name = f.name;
     let parent = f.parent;
@@ -50,6 +86,22 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
   useEffect(() => {
     historyIndex.current = history.state?.ideaIndex ?? 0;
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const unsubscribe = session.subscribe(() => {
+      if (session.snapshot().boardRemoved !== active) return;
+      unsubscribe();
+      history.replaceState({ ...history.state, ideaIndex: historyIndex.current }, "", base);
+      setActive(undefined);
+      setFolder(undefined);
+      setDirty(false);
+      setMemberMenu(undefined);
+      setMenu(undefined);
+      show(undefined);
+    });
+    return unsubscribe;
+  }, [active, base, session, show]);
 
   useEffect(() => {
     function navigate(event: PopStateEvent) {
@@ -75,29 +127,11 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
       } else if (id !== active || requested !== id) accept();
       else historyIndex.current = index;
     }
-    function warn(e: BeforeUnloadEvent) {
-      if (dirty) e.preventDefault();
-    }
     window.addEventListener("popstate", navigate);
-    window.addEventListener("beforeunload", warn);
     return () => {
       window.removeEventListener("popstate", navigate);
-      window.removeEventListener("beforeunload", warn);
     };
   }, [active, base, dirty, files, show]);
-
-  function save(next: Item[], debounce = false) {
-    if (!editable || next === files) return false;
-    const parsed = tree.safeParse(next);
-    if (!parsed.success || new Blob([JSON.stringify({ files: parsed.data,
-      revision: 2147483646, operation: "0".repeat(36) })]).size > maxProjectBytes) {
-      show({ title: "保存できません", message: "件数または容量の上限（2 MiB）を超えています。内容を減らしてください。" });
-      return false;
-    }
-    setFiles(parsed.data);
-    enqueue(parsed.data, debounce);
-    return true;
-  }
 
   function open(id?: string, replace = false) {
     setFolder(undefined);
@@ -117,12 +151,11 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
   function create(kind: Item["kind"]) {
     show({ title: kind === "board" ? "ボードを作成" : "フォルダを作成",
       field: "name", folders, parent: destination, action: "作成", submit(name, parent) {
-        const file = { id: crypto.randomUUID(), parent, name, deleted: false };
-        const add = () => {
-          if (!save([...files, kind === "folder" ? { ...file, kind } :
-            { ...file, kind, nodes: [], edges: [], groups: [] }])) return;
+        const id = crypto.randomUUID();
+        const add = async () => {
+          if (!await session.change({ action: "create", kind, id, name, parent })) return;
           setCollapsed(previous => expandDestination(visible, previous, parent));
-          if (kind === "board") open(file.id);
+          if (kind === "board") open(id);
         };
         if (kind === "board") discardThen(add);
         else add();
@@ -135,15 +168,18 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
     const closing = active && ids.has(active);
     show({ title: "削除しますか？", danger: true, action: "削除する",
       message: item.name + "（ボード " + count + " 件）" + (dirty && closing ? "の未適用の入力も破棄されます。" : ""),
-      submit() {
-        if (!save(files.map(f => ids.has(f.id) ? { ...f, deleted: true } : f))) return;
+      async submit() {
+        if (!await session.change({ action: "delete", id: item.id, kind: item.kind })) return;
         if (closing) open(undefined, true);
         if (folder && ids.has(folder)) setFolder(undefined);
       } });
   }
 
-  function move(id: string, parent: string | null, target?: Drop) {
-    if (save(moveItem(files, id, parent, target))) {
+  async function move(id: string, parent: string | null, target?: Drop) {
+    const next = moveItem(files, id, parent, target);
+    if (next === files) return;
+    const position = next.findIndex(f => f.id === id);
+    if (await session.change({ action: "patch", kind: next[position].kind, id, parent, position })) {
       setCollapsed(previous => expandDestination(visible, previous, parent));
     }
   }
@@ -210,24 +246,39 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
     });
   }
 
+  if (hidden) return <IdeaAccessDenied />;
   return <main className="ideas">
     <header>
       <button onClick={() => setSidebar(!sidebar)} aria-label="サイドバー">☰</button>
-      <a href="/projects">個人プロジェクト</a> / <span className="truncate">{project.name}</span>
-      <strong className="mx-auto truncate">{board?.name}</strong>
-      <small>{canEdit ? "本人のみ" : "閲覧のみ"}</small>
-      {canEdit && <span role="status">{dirty && "未適用 · "}{status}</span>}
-      {conflict && <button className="primary" onClick={() => location.reload()}>再読み込み</button>}
-      {editable && <button onClick={() => dirty ? show({ title: "先に入力を適用してください" }) : flush()}>
-        {status.startsWith("未保存") ? "再試行" : "保存"}
-      </button>}
-      <button aria-expanded={detailsOpen} aria-controls="idea-details"
-        onClick={() => {
-          if (detailsOpen && canvas.current) canvas.current.collapseDetails();
-          else setDetailsOpen(!detailsOpen);
-        }}>
-        {detailsOpen ? "詳細をたたむ ›" : "‹ 詳細を開く"}
-      </button>
+      <a href={workspaceHref} className="truncate font-semibold">{workspace.name}</a>
+      <span aria-hidden>/</span>
+      <a href={projectHref} className="truncate">{project.name}</a>
+      {board && <><span aria-hidden>/</span><strong className="truncate">{board.name}</strong></>}
+      {projectTabs && <div className="project-tabs-slot">{projectTabs}</div>}
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        {workspace.kind === "team" ? board && connected.length > 0 && (
+          <button type="button" onClick={e => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMemberMenu({ x: rect.left, y: rect.bottom });
+          }}>メンバー {connected.length}人</button>
+        ) : (
+          <small>本人のみ</small>
+        )}
+        {(!canEdit || denied) && <small className="readonly-badge">閲覧のみ</small>}
+        {offline ? <span role="alert">接続が切れました。再接続中です</span> :
+          boardRemoved ? <span role="status">開いていたボードは削除されました</span> :
+          canEdit && <span role="status">{dirty && "未適用 · "}{loading ? "同期中" : status}</span>}
+        {editable && <button onClick={() => dirty ? show({ title: "先に入力を適用してください" }) : session.flush()}>
+          保存
+        </button>}
+        <button aria-expanded={detailsOpen} aria-controls="idea-details"
+          onClick={() => {
+            if (detailsOpen && canvas.current) canvas.current.collapseDetails();
+            else setDetailsOpen(!detailsOpen);
+          }}>
+          {detailsOpen ? "詳細をたたむ ›" : "‹ 詳細を開く"}
+        </button>
+      </div>
     </header>
     <div className="flex min-h-0 flex-1">
       {sidebar && <aside className="file-tree">
@@ -243,12 +294,14 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
         {rows(null)}
         {drag && <div className="drop-end" {...dropTarget()}>直下の末尾へ移動</div>}
       </aside>}
-      {board?.kind === "board" ? <Canvas ref={canvas} key={board.id} board={board} author={author}
+      {board?.kind === "board" && !waiting ? <Canvas ref={canvas} key={board.id} board={board}
+        currentUser={currentUser} authors={authors} isTeam={workspace.kind === "team"}
         canEdit={editable} setDirty={setDirty} detailsOpen={detailsOpen}
-        change={(next, debounce) => save(files.map(f => f.id === next.id ? next : f), debounce)} /> :
+        editors={editors} conflictOpen={!!conflict} canResolve={canEdit && !denied} busy={busy} presence={workspace.kind === "team" ? session.presence : undefined}
+        change={(next, ungroup) => session.commit(board, next, ungroup)} /> :
         <section className="flex min-h-0 min-w-0 flex-1">
           <div className="canvas-layout flex min-h-0 flex-1">
-            <div className="m-auto p-6">{visible.some(f => f.kind === "board") ?
+            <div role="status" className="m-auto p-6">{waiting ? "ボードを読み込んでいます" : visible.some(f => f.kind === "board") ?
               "左側からボードを選択してください" : editable ? "「＋ ボード」から最初のボードを作成してください" : "まだボードがありません"}</div>
             {detailsOpen && <aside id="idea-details" className="details">
               <strong>アイデアの詳細</strong>
@@ -259,7 +312,7 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
     </div>
     {editable && menu && <Popup x={menu.x} y={menu.y} close={() => setMenu(undefined)}>
       <button onClick={() => show({ title: "名前を変更", field: "name", value: menu.item.name,
-        action: "変更", submit: name => save(files.map(x => x.id === menu.item.id ? { ...x, name } : x)) })}>名前を変更</button>
+        action: "変更", submit: name => session.change({ action: "patch", kind: menu.item.kind, id: menu.item.id, name }) })}>名前を変更</button>
       <button onClick={() => {
         const excluded = descendants(visible, menu.item.id);
         show({ title: "移動", message: menu.item.name, action: "移動", parent: menu.item.parent,
@@ -267,6 +320,20 @@ export function Workspace({ project, author, initial, workspaceSlug, canEdit = t
       }}>移動</button>
       <button className="text-red-700" onClick={() => remove(menu.item)}>削除</button>
     </Popup>}
+    {memberMenu && board && connected.length > 0 && <Popup x={memberMenu.x} y={memberMenu.y} close={() => setMemberMenu(undefined)}>
+      <div className="member-list">
+        <strong className="px-2 py-1 text-xs text-slate-500">提案者の色とメンバー</strong>
+        {connected.map((member) => {
+          const info = authors.get(member.id);
+          return <div key={member.id} className="member-row">
+            <span aria-hidden className="author-dot" style={{ backgroundColor: info?.color.dot }} />
+            <span className="truncate">{member.name}{member.id === currentUser.id ? "（自分）" : ""}</span>
+          </div>;
+        })}
+      </div>
+    </Popup>}
+    {conflict && <IdeaConflict {...conflict} board={conflicted?.kind === "board" ? conflicted : undefined}
+      canEdit={canEdit && !denied} busy={busy} resolve={session.resolve} />}
     {dialog}
   </main>;
 }

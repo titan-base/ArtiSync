@@ -116,6 +116,36 @@
   .ideas .quick { right: 8px; max-width: calc(100% - 60px); }
 }
 .ideas .note-actions button { padding: 2px 8px; }
+.ideas .author-dot, .idea-popup .author-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.ideas .author-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #475569;
+}
+.ideas .readonly-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 600;
+}
+.idea-popup .member-list { display: grid; gap: 2px; padding: 4px; }
+.idea-popup .member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
 .ideas .note { min-height: 48px; height: auto; }
 .ideas .note-content { overflow-wrap: anywhere; }
 .ideas .category-pill {
