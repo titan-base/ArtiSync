@@ -1,4 +1,3 @@
-import { useUnsavedInput } from "../hooks/use-save";
 import { IdeaConflict } from "./idea-conflict";
 import { Fragment, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Handle, Position, ConnectionMode, MarkerType,
@@ -29,6 +28,7 @@ type Props = {
   editors?: Map<string, string>;
   presence?: (node: string | null) => void;
   change: (b: Board, ungroup?: string) => boolean;
+  setQuickDirty?: (dirty: boolean) => void;
   setDirty: (v: boolean) => void;
 };
 type Point = { x: number; y: number };
@@ -61,7 +61,7 @@ function focusNewTitle(input: HTMLInputElement | null) {
   return stop;
 }
 
-export function Canvas({ ref, board, editors, presence, conflictOpen, canResolve, busy, currentUser, authors, isTeam = false, change, setDirty, canEdit = true, detailsOpen = true }: Props) {
+export function Canvas({ ref, board, editors, presence, conflictOpen, canResolve, busy, currentUser, authors, isTeam = false, change, setDirty, setQuickDirty, canEdit = true, detailsOpen = true }: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CardNode> | null>(null);
   const fitted = useRef<string | null>(null);
@@ -71,7 +71,11 @@ export function Canvas({ ref, board, editors, presence, conflictOpen, canResolve
   const [positions, setPositions] = useState<Record<string, Point>>({});
   const [filter, setFilter] = useState("");
   const [quick, setQuick] = useState("");
-  useUnsavedInput(!!quick.trim());
+  const quickDirty = !!quick.trim();
+  useEffect(() => {
+    setQuickDirty?.(quickDirty);
+    return () => setQuickDirty?.(false);
+  }, [quickDirty, setQuickDirty]);
   const [editing, edit] = useState<Idea>();
   const [mode, setMode] = useState<Mode>("details");
   const [target, setTarget] = useState("");

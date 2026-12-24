@@ -22,6 +22,7 @@ type Props = {
   initial?: string;
   canEdit?: boolean;
   projectTabs?: React.ReactNode;
+  onNavigate?: (href: string) => void;
 };
 
 export function IdeaAccessDenied() {
@@ -33,21 +34,40 @@ export function IdeaAccessDenied() {
   </main>;
 }
 
-export function Workspace({ workspace, project, currentUser, members, initial, canEdit = true, projectTabs }: Props) {
+export function guardIdeaNavigation(event: React.MouseEvent<HTMLElement>, unsaved: boolean,
+  show: ReturnType<typeof useDialog>["show"], navigate?: Props["onNavigate"]) {
+  if (!unsaved || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey) return;
+  const link = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
+  if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
+  const url = new URL(link.href, location.href);
+  if (url.origin !== location.origin || url.href === location.href) return;
+  const href = url.pathname + url.search + url.hash;
+  event.preventDefault();
+  show({
+    title: "未保存の変更や未適用の入力があります。破棄して移動しますか？",
+    action: "破棄して移動", danger: true,
+    submit: () => navigate ? navigate(href) : location.assign(href),
+  });
+}
+
+export function Workspace({ workspace, project, currentUser, members, initial, canEdit = true, projectTabs, onNavigate }: Props) {
   const [active, setActive] = useState(initial);
   const [folder, setFolder] = useState<string | null | undefined>();
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [sidebar, setSidebar] = useState(true);
   const detailsOpen = useDetailsOpen();
   const canvas = useRef<CanvasHandle>(null);
-  const [dirty, setDirty] = useState(false);
+  const [draftDirty, setDirty] = useState(false);
+  const [quickDirty, setQuickDirty] = useState(false);
+  const dirty = draftDirty || quickDirty;
   useUnsavedInput(dirty);
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number }>();
   const [memberMenu, setMemberMenu] = useState<{ x: number; y: number }>();
   const [drag, setDrag] = useState<string>();
   const [drop, setDrop] = useState<Drop>();
   const { show, dialog } = useDialog();
-  const { files, session, status, boardRemoved, checking, offline, loading, changing, denied, hidden, conflict, participants, colors } =
+  const { files, session, pending, status, boardRemoved, checking, offline, loading, changing, denied, hidden, conflict, participants, colors } =
     useBoardSync(workspace.slug, project, active, canEdit);
   const visible = files.filter(f => !f.deleted);
   const board = visible.find(f => f.id === active && f.kind === "board");
@@ -169,7 +189,7 @@ export function Workspace({ workspace, project, currentUser, members, initial, c
     show({ title: "削除しますか？", danger: true, action: "削除する",
       message: item.name + "（ボード " + count + " 件）" + (dirty && closing ? "の未適用の入力も破棄されます。" : ""),
       async submit() {
-        if (!await session.change({ action: "delete", id: item.id, kind: item.kind })) return;
+        if (!await session.change({ action: "delete", id: item.id, kind: item.kind, expectedIds: [...ids] })) return;
         if (closing) open(undefined, true);
         if (folder && ids.has(folder)) setFolder(undefined);
       } });
@@ -248,7 +268,7 @@ export function Workspace({ workspace, project, currentUser, members, initial, c
 
   if (hidden) return <IdeaAccessDenied />;
   return <main className="ideas">
-    <header>
+    <header onClickCapture={event => guardIdeaNavigation(event, dirty || pending, show, onNavigate)}>
       <button onClick={() => setSidebar(!sidebar)} aria-label="サイドバー">☰</button>
       <a href={workspaceHref} className="truncate font-semibold">{workspace.name}</a>
       <span aria-hidden>/</span>
@@ -296,7 +316,7 @@ export function Workspace({ workspace, project, currentUser, members, initial, c
       </aside>}
       {board?.kind === "board" && !waiting ? <Canvas ref={canvas} key={board.id} board={board}
         currentUser={currentUser} authors={authors} isTeam={workspace.kind === "team"}
-        canEdit={editable} setDirty={setDirty} detailsOpen={detailsOpen}
+        canEdit={editable} setDirty={setDirty} setQuickDirty={setQuickDirty} detailsOpen={detailsOpen}
         editors={editors} conflictOpen={!!conflict} canResolve={canEdit && !denied} busy={busy} presence={workspace.kind === "team" ? session.presence : undefined}
         change={(next, ungroup) => session.commit(board, next, ungroup)} /> :
         <section className="flex min-h-0 min-w-0 flex-1">
