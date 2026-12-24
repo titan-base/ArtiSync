@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { type AnyPgColumn, bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, doublePrecision, primaryKey, bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
 export const users = pgTable("users", {
@@ -235,11 +235,99 @@ export const documentSaveRequests = pgTable("document_save_requests", {
   index("document_save_requests_expires_at_idx").on(table.expiresAt),
 ]);
 
-export const ideaProjects = pgTable("idea_projects", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  owner: text("owner").notNull().references(() => user.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  files: jsonb("files").$type<import("../server/domain/ideas/projects").Item[]>().notNull().default([]),
-  revision: integer("revision").notNull().default(0),
-  operation: uuid("operation"),
-}, t => [index("idea_projects_owner_idx").on(t.owner)]);
+
+const ideaTime = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
+const ideaFile = () => ({
+  id: uuid().primaryKey(),
+  workspaceId: text("workspace_id").notNull(),
+  projectId: uuid("project_id").notNull(),
+  name: text().notNull(),
+  position: integer().notNull(),
+  updatedAt: ideaTime(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+});
+
+export const ideaFolders = pgTable("idea_folders", {
+  ...ideaFile(),
+  parentId: uuid("parent_id"),
+}, t => [
+  foreignKey({ columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete("cascade"),
+  unique().on(t.projectId, t.id),
+  foreignKey({ columns: [t.projectId, t.parentId], foreignColumns: [t.projectId, t.id] }),
+]);
+
+export const ideaBoards = pgTable("idea_boards", {
+  ...ideaFile(),
+  folderId: uuid("folder_id"),
+  revision: integer().notNull().default(0),
+}, t => [
+  foreignKey({ columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete("cascade"),
+  index().on(t.projectId),
+  foreignKey({ columns: [t.projectId, t.folderId], foreignColumns: [ideaFolders.projectId, ideaFolders.id] }),
+]);
+
+const boardKey = () => uuid("board_id").notNull().references(() => ideaBoards.id, { onDelete: "cascade" });
+export const ideaGroups = pgTable("idea_groups", {
+  id: uuid().primaryKey(),
+  boardId: boardKey(),
+  parentId: uuid("parent_id"),
+  name: text().notNull(),
+  version: integer().notNull().default(1),
+}, t => [
+  unique().on(t.boardId, t.id),
+  foreignKey({ columns: [t.boardId, t.parentId], foreignColumns: [t.boardId, t.id] }),
+]);
+
+export const ideaNodes = pgTable("idea_nodes", {
+  id: uuid().primaryKey(),
+  boardId: boardKey(),
+  authorId: text("author_id").references(() => user.id, { onDelete: "set null" }),
+  title: text().notNull(),
+  body: text().notNull().default(""),
+  category: text().notNull().default(""),
+  groupId: uuid("group_id"),
+  x: doublePrecision().notNull(),
+  y: doublePrecision().notNull(),
+  version: integer().notNull().default(1),
+  updatedBy: text("updated_by").references(() => user.id, { onDelete: "set null" }),
+  updatedAt: ideaTime(),
+}, t => [
+  unique().on(t.boardId, t.id),
+  foreignKey({ name: "idea_nodes_group_fk", columns: [t.boardId, t.groupId], foreignColumns: [ideaGroups.boardId, ideaGroups.id] }),
+]);
+
+export const ideaEdges = pgTable("idea_edges", {
+  id: uuid().primaryKey().defaultRandom(),
+  boardId: boardKey(),
+  sourceId: uuid("source_id").notNull(),
+  targetId: uuid("target_id").notNull(),
+  sourceHandle: text("source_handle"),
+  targetHandle: text("target_handle"),
+  bidirectional: boolean().notNull().default(false),
+}, t => [
+  foreignKey({ columns: [t.boardId, t.sourceId], foreignColumns: [ideaNodes.boardId, ideaNodes.id] }).onDelete("cascade"),
+  foreignKey({ columns: [t.boardId, t.targetId], foreignColumns: [ideaNodes.boardId, ideaNodes.id] }).onDelete("cascade"),
+  check("idea_edge_distinct", sql`${t.sourceId} <> ${t.targetId}`),
+  uniqueIndex("idea_edge_pair").on(t.boardId, sql`least(${t.sourceId}, ${t.targetId})`, sql`greatest(${t.sourceId}, ${t.targetId})`),
+]);
+
+export const ideaAuthorColors = pgTable("idea_author_colors", {
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  colorId: integer("color_id").notNull(),
+}, t => [
+  primaryKey({ columns: [t.projectId, t.userId] }),
+  check("idea_color_range", sql`${t.colorId} between 0 and 7`),
+]);
+
+export const ideaOperations = pgTable("idea_operations", {
+  boardId: boardKey(),
+  operationId: uuid("operation_id").notNull(),
+  actorId: text("actor_id").references(() => user.id, { onDelete: "set null" }),
+  revision: integer().notNull(),
+  diff: jsonb().$type<import("../server/domain/ideas/operations").EventDiff>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  primaryKey({ columns: [t.boardId, t.operationId] }),
+  uniqueIndex("idea_history").on(t.boardId, t.revision),
+]);
