@@ -1,5 +1,7 @@
-export const personalSlug = "personal";
-
-export function ideasPath(projectId: string, slug = personalSlug) {
+export function ideasPath(slug: string, projectId: string) {
   return "/w/" + encodeURIComponent(slug) + "/p/" + projectId + "/ideas";
+}
+
+export function ideasApiPath(slug: string, projectId: string) {
+  return "/api/workspaces/" + encodeURIComponent(slug) + "/projects/" + projectId + "/ideas";
 }

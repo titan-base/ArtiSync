@@ -1,24 +1,24 @@
 import type { Item } from "@/lib/ideas";
-import type { Save } from "@/server/domain/ideas/projects";
+import type { SaveIdeaInput } from "@/server/domain/ideas/ideas";
 
-export type SaveState = "idle" | "waiting" | "sending" | "failed" | "conflict";
+export type SaveState = "idle" | "waiting" | "sending" | "failed" | "conflict" | "forbidden" | "not-found";
 
 // プロジェクト全体のスナップショットを直列送信する。
 // 応答のない操作は同じIDで再送し、その間の変更は最新の一件にまとめる。
 export function createSaveQueue(
   initialRevision: number,
-  send: (request: Save) => Promise<Response>,
+  send: (request: SaveIdeaInput) => Promise<Response>,
   notify: (state: SaveState) => void,
 ) {
   let revision = initialRevision;
-  let pending: Save | undefined;
+  let pending: SaveIdeaInput | undefined;
   let latest: Item[] | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let conflict = false;
+  let locked = false;
   let sending = false;
 
   async function flush() {
-    if (conflict) return;
+    if (locked) return;
     clearTimeout(timer);
     timer = undefined;
     if (sending || (!pending && !latest)) return;
@@ -32,10 +32,11 @@ export function createSaveQueue(
         }
         if (!pending) break;
         const response = await send(pending);
-        if (response.status === 409) {
-          conflict = true;
+        if (response.status === 409 || response.status === 403 || response.status === 404) {
+          locked = true;
           clearTimeout(timer);
-          notify("conflict");
+          timer = undefined;
+          notify(response.status === 409 ? "conflict" : response.status === 403 ? "forbidden" : "not-found");
           return;
         }
         if (!response.ok) throw new Error("保存失敗");
@@ -51,7 +52,7 @@ export function createSaveQueue(
   }
 
   function enqueue(files: Item[], debounce = false) {
-    if (conflict) return;
+    if (locked) return;
     latest = files;
     clearTimeout(timer);
     if (!debounce) return void flush();
@@ -63,7 +64,7 @@ export function createSaveQueue(
     enqueue, flush,
     hasChanges: () => !!pending || !!latest,
     finish() {
-      if (timer && !conflict) void flush();
+      if (timer && !locked) void flush();
     },
   };
 }
