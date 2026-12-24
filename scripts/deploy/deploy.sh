@@ -19,9 +19,21 @@ current_image() {
 }
 
 check_previous() {
+  local id state
   check_images "$previous_app" "$previous_migrate"
   check_container app "$previous_app" "$previous_app_id" 'running healthy'
-  check_container migrate "$previous_migrate" "$previous_migrate_id" 'exited 0'
+  id=$(container_id migrate)
+  state=$(docker container inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")
+  if [[ "$state" == 'exited 0' ]]; then
+    previous_migrate_id=$(docker image inspect --format '{{.Id}}' "$previous_migrate")
+    check_container migrate "$previous_migrate" "$previous_migrate_id" 'exited 0'
+  elif [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then
+    previous_migrate_id=''
+    echo "Warning: previous migration failed ($state). Using current.env for the last recorded release." >&2
+  else
+    echo "Migration is still active or its state is unknown" >&2
+    exit 1
+  fi
 }
 
 preflight() {
@@ -35,9 +47,13 @@ preflight() {
   fi
 
   previous_app=$(current_image app)
-  previous_migrate=$(current_image migrate)
+  # 失敗した migrate は対象版のまま残る。最後に記録した参照を退避する。
+  previous_migrate=$(sed -n 's/^MIGRATE_IMAGE=//p' current.env)
+  if [[ ! "$previous_migrate" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]]; then
+    echo "Invalid MIGRATE_IMAGE in current.env" >&2
+    exit 1
+  fi
   previous_app_id=$(docker image inspect --format '{{.Id}}' "$previous_app")
-  previous_migrate_id=$(docker image inspect --format '{{.Id}}' "$previous_migrate")
   check_previous
 }
 
@@ -54,7 +70,9 @@ prepare_release() {
   write_images "$release_dir/previous.env" "$previous_app" "$previous_migrate"
   write_images "$release_dir/target.env" "$app_image" "$migrate_image"
   printf '%s\n' "$previous_app_id" > "$release_dir/previous-app.id"
-  printf '%s\n' "$previous_migrate_id" > "$release_dir/previous-migrate.id"
+  if [[ -n "$previous_migrate_id" ]]; then
+    printf '%s\n' "$previous_migrate_id" > "$release_dir/previous-migrate.id"
+  fi
   use_compose "$release_dir/target.env"
   check_images "$app_image" "$migrate_image"
   echo "Prepared release: $release_dir"
