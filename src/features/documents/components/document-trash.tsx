@@ -1,13 +1,13 @@
 import { useState } from "react";
-import type { DocumentEntry, DocumentFolder } from "@/server/domain/documents/documents";
-import { requestDocuments } from "../api/documents-api";
+import type { DocumentEntry } from "@/server/domain/documents/documents";
+import type { DocumentRequest } from "../api/documents-api";
 
-export function DocumentTrash({ vaults, onRestore }: {
-  vaults: DocumentFolder[];
-  onRestore: (entry: DocumentEntry, vault?: DocumentFolder) => void;
+export function DocumentTrash({ request, readOnly, onRestore }: {
+  request: DocumentRequest;
+  readOnly?: boolean;
+  onRestore: (entry: DocumentEntry) => void;
 }) {
   const [items, setItems] = useState<Array<Pick<DocumentEntry, "id" | "title" | "folderId">>>();
-  const [destinations, setDestinations] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -15,7 +15,7 @@ export function DocumentTrash({ vaults, onRestore }: {
     setPending(true);
     setError("");
     try {
-      const { data } = await requestDocuments("/trash");
+      const { data } = await request("/trash");
       setItems(data);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "削除済み文書を取得できませんでした。");
@@ -24,13 +24,12 @@ export function DocumentTrash({ vaults, onRestore }: {
     }
   }
 
-  async function restore(id: string, folderId: string | null) {
-    const vaultId = folderId ? undefined : vaults.find((vault) => vault.id === destinations[id])?.id;
+  async function restore(id: string) {
     setPending(true);
     setError("");
     try {
-      const { data } = await requestDocuments(`/trash/${id}`, { method: "POST", body: JSON.stringify({ vaultId }) });
-      onRestore(data.entry, data.vault);
+      const { data } = await request(`/trash/${id}`, { method: "POST", body: "{}" });
+      onRestore(data.entry);
       setItems((previous) => previous?.filter((item) => item.id !== id));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "文書を復元できませんでした。");
@@ -51,17 +50,9 @@ export function DocumentTrash({ vaults, onRestore }: {
             <li key={item.id} className="flex items-center justify-between gap-3 py-2">
               <span className="break-all">{item.title}</span>
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {!item.folderId && (
-                  <select aria-label={`${item.title}の復元先`} value={vaults.find((vault) => vault.id === destinations[item.id])?.id ?? ""}
-                    onChange={(event) => setDestinations((previous) => ({ ...previous, [item.id]: event.target.value }))}
-                    className="rounded-md border border-slate-300 px-2 py-1">
-                    <option value="">「復元した文書」保管庫へ復元</option>
-                    {vaults.map((vault) => <option key={vault.id} value={vault.id}>{vault.name}</option>)}
-                  </select>
-                )}
-                <button onClick={() => restore(item.id, item.folderId)}
+                {!readOnly && <button onClick={() => restore(item.id)}
                   disabled={pending}
-                  className="shrink-0 px-2 py-1 text-violet-700 disabled:opacity-50">復元</button>
+                  className="shrink-0 px-2 py-1 text-violet-700 disabled:opacity-50">復元</button>}
               </div>
             </li>
           ))}

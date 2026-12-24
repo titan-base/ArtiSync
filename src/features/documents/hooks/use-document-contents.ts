@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import type { DocumentEntry, DocumentListing } from "@/server/domain/documents/documents";
-import { requestDocuments } from "../api/documents-api";
+import type { DocumentRequest } from "../api/documents-api";
 
 export function loadedDocument(item: DocumentListing): DocumentEntry | undefined {
   if (item.body === undefined) return;
@@ -14,16 +14,16 @@ export function needsDocumentBody(item: DocumentListing) {
   return item.body === undefined || (item.bodyRevision ?? item.revision) !== item.revision;
 }
 
-export async function fetchDocumentContents(ids: string[], signal?: AbortSignal): Promise<DocumentEntry[]> {
+export async function fetchDocumentContents(request: DocumentRequest, ids: string[], signal?: AbortSignal): Promise<DocumentEntry[]> {
   const timeout = AbortSignal.timeout(20_000);
-  const { data } = await requestDocuments("/contents", {
+  const { data } = await request("/contents", {
     method: "POST", body: JSON.stringify({ ids }),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   return data;
 }
 
-export function useDocumentContents(key: string, entries: DocumentListing[], apply: (loaded: DocumentEntry[]) => void) {
+export function useDocumentContents(request: DocumentRequest, key: string, entries: DocumentListing[], apply: (loaded: DocumentEntry[]) => void) {
   const [error, setError] = useState<{ key: string; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const ids = new Set(key.split(","));
@@ -43,7 +43,7 @@ export function useDocumentContents(key: string, entries: DocumentListing[], app
       try {
         for (let offset = 0; offset < ids.length; offset += 10) {
           const batch = ids.slice(offset, offset + 10);
-          const loaded = await fetchDocumentContents(batch, controller.signal);
+          const loaded = await fetchDocumentContents(request, batch, controller.signal);
           if (controller.signal.aborted) return;
           applyBatch(loaded);
           incomplete ||= loaded.length !== batch.length;
@@ -56,7 +56,7 @@ export function useDocumentContents(key: string, entries: DocumentListing[], app
     }
     void load();
     return () => controller.abort();
-  }, [key, attempt, revisionKey]);
+  }, [request, key, attempt, revisionKey]);
 
   return {
     error: error?.key === key ? error.message : undefined,

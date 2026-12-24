@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
+import { withNextPath } from "@/lib/next-path";
 
 const socialProviders = [
   { id: "google", name: "Google" },
@@ -11,10 +12,12 @@ const socialProviders = [
 type Provider = typeof socialProviders[number]["id"];
 
 // ログインと新規登録で OAuth ボタンを共有する。
-export function AuthForm({ providers, oauthFailed, mode }: {
+export function AuthForm({ providers, oauthFailed, mode, next }: {
   providers: Record<Provider, boolean>;
   oauthFailed: boolean;
   mode: "login" | "register";
+  // 認証が終わったあとに戻るパス。
+  next: string;
 }) {
   const isRegistration = mode === "register";
   const [busy, setBusy] = useState(false);
@@ -27,14 +30,14 @@ export function AuthForm({ providers, oauthFailed, mode }: {
       if (method === "passkey") {
         const result = await authClient.signIn.passkey();
         if (result.error || !result.data) throw new Error("Passkey sign-in failed");
-        window.location.replace("/");
+        window.location.replace(next);
         return;
       }
 
       const result = await authClient.signIn.social({
         provider: method,
-        callbackURL: "/login",
-        errorCallbackURL: isRegistration ? "/register" : "/login",
+        callbackURL: withNextPath("/login", next),
+        errorCallbackURL: withNextPath(isRegistration ? "/register" : "/login", next),
         requestSignUp: isRegistration,
       });
       if (result.error || !result.data) throw new Error("OAuth sign-in failed");

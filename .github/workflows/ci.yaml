@@ -52,6 +52,7 @@ jobs:
       # Better Auth を起動するための CI 用の URL とテスト用のシークレット。
       BETTER_AUTH_URL: http://127.0.0.1:3000
       BETTER_AUTH_SECRET: ci-only-test-value-for-artisync-0123456789
+      INVITE_TOKEN_KEY: ci-only-invite-key-for-artisync-0123456789
     steps:
       - uses: actions/checkout@v6
       # Next.js アプリの本番ビルドを含む app と、DB マイグレーション用の migrate をビルドする。

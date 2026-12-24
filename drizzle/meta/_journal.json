@@ -43,6 +43,13 @@
       "when": 1797172970701,
       "tag": "0005_folder_owner_constraint",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797578644731,
+      "tag": "0006_workspaces",
+      "breakpoints": true
     }
   ]
 }

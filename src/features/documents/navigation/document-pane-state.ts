@@ -33,7 +33,7 @@ export function moveTab(tabs: PaneTabs, id: string, direction: -1 | 1, visible =
   return { ...tabs, ids: tabs.ids.map((item) => item === id ? neighbor : item === neighbor ? id : item) };
 }
 
-// 個別に閉じる場合は右隣、なければ左隣を選ぶ。別の保管庫のタブは選ばない。
+// 個別に閉じる場合は右隣、なければ左隣を選ぶ。visible にないタブは選ばない。
 export function closeTabs(tabs: PaneTabs, id?: string, visible = tabs.ids): PaneTabs {
   const closing = new Set(id === undefined ? visible.filter((item) => !tabs.pinned.includes(item)) : [id]);
   const keep = (item: string) => !closing.has(item);
