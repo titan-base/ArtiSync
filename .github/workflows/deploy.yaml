@@ -24,6 +24,21 @@ on:
         required: true
         type: string
 
+  workflow_dispatch:
+    inputs:
+      app_digest:
+        description: "アプリケーションイメージのdigest"
+        required: true
+        type: string
+      migrate_digest:
+        description: "マイグレーションイメージのdigest"
+        required: true
+        type: string
+      release_sha:
+        description: "リリース対象のコミットSHA"
+        required: true
+        type: string
+
 # 必要なジョブでのみ権限を付与する。
 permissions: {}
 
@@ -91,3 +106,114 @@ jobs:
           APP_DIGEST: ${{ inputs.app_digest }}
           MIGRATE_DIGEST: ${{ inputs.migrate_digest }}
         run: bash scripts/deploy/verify-images.sh
+
+  deploy-production:
+    needs: verify-images
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' &&
+        github.repository == 'titan-base/ArtiSync' &&
+        github.ref == 'refs/heads/main' &&
+        github.workflow_ref == 'titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main' &&
+        needs.verify-images.result == 'success'
+      }}
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Verify production ref and SSH destination
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Actions の式は大文字小文字を区別しないため、ここで実行元を完全一致で確認する。
+          [[ "$GITHUB_REF" == refs/heads/main &&
+             "$GITHUB_WORKFLOW_REF" == titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main ]] || {
+            echo "::error::Run the deployment workflow directly from main"
+            exit 1
+          }
+          [[ "$DEPLOY_HOST" == artisync-cd.nemukemo.f5.si && "$DEPLOY_USER" == artisync-deploy ]] || {
+            echo "::error::Check DEPLOY_HOST and DEPLOY_USER"
+            exit 1
+          }
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install cloudflared from Cloudflare's signed repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared noble main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
+          sudo apt-get update
+          sudo apt-get install -y cloudflared
+          cloudflared --version
+
+      - name: Recheck current main before SSH
+        id: current_before_ssh
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash scripts/deploy/check-current-release.sh
+
+      - name: Deploy verified release over SSH
+        if: ${{ success() && steps.current_before_ssh.outputs.is_current == 'true' }}
+        shell: python
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          APP_DIGEST: ${{ inputs.app_digest }}
+          MIGRATE_DIGEST: ${{ inputs.migrate_digest }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+          PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          import os
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          host = os.environ["DEPLOY_HOST"]
+          user = os.environ["DEPLOY_USER"]
+          for name in ("PRIVATE_KEY", "KNOWN_HOSTS", "TUNNEL_SERVICE_TOKEN_ID", "TUNNEL_SERVICE_TOKEN_SECRET"):
+              if not os.environ.get(name, "").strip():
+                  raise SystemExit(f"Missing production setting: {name}")
+
+          for name in ("TUNNEL_SERVICE_TOKEN_ID", "TUNNEL_SERVICE_TOKEN_SECRET"):
+              if os.environ[name] != os.environ[name].strip():
+                  raise SystemExit(f"{name} has leading or trailing whitespace. Check production secrets.")
+
+          known = os.environ.pop("KNOWN_HOSTS").strip()
+          parts = known.split()
+          if len(known.splitlines()) != 1 or len(parts) < 3 or parts[:2] != [host, "ssh-ed25519"]:
+              raise SystemExit("Expected one known_hosts line: DEPLOY_HOST ssh-ed25519 PUBLIC_KEY")
+          key = os.environ.pop("PRIVATE_KEY").replace("\r", "").strip()
+          release_sha = os.environ["RELEASE_SHA"]
+          app_digest = os.environ["APP_DIGEST"]
+          migrate_digest = os.environ["MIGRATE_DIGEST"]
+          remote_command = f"deploy {release_sha} {app_digest} {migrate_digest}"
+
+          os.umask(0o077)
+          with tempfile.TemporaryDirectory() as directory:
+              identity = Path(directory) / "identity"
+              hosts = Path(directory) / "known_hosts"
+              identity.write_text(key + "\n")
+              hosts.write_text(known + "\n")
+              command = [
+                  "ssh", "-F", "/dev/null", "-T", "-i", str(identity),
+                  "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                  "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+                  "-o", f"UserKnownHostsFile={hosts}", "-o", "ConnectTimeout=20",
+                  "-o", "ProxyCommand=cloudflared access ssh --hostname %h",
+                  f"{user}@{host}", remote_command,
+              ]
+              result = subprocess.run(command, stdin=subprocess.DEVNULL)
+              if result.returncode != 0:
+                  print(f"::error::SSH deployment failed (exit {result.returncode})", flush=True)
+                  raise SystemExit(result.returncode)
