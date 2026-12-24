@@ -85,6 +85,27 @@ prepare_release() {
   echo "Prepared release: $release_dir"
 }
 
+check_migration_compatibility() {
+  local legacy counts
+  legacy=$(query_database "SELECT EXISTS (
+    SELECT FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'documents' AND column_name = 'owner_id'
+  )")
+  if [[ "$legacy" == t ]]; then
+    counts=$(query_database 'SELECT (SELECT count(*) FROM public.documents),
+      (SELECT count(*) FROM public.document_folders),
+      (SELECT count(*) FROM public.document_save_requests)')
+    echo "Legacy rows (documents|document_folders|document_save_requests): $counts" >&2
+    if [[ "$counts" != '0|0|0' ]]; then
+      echo "Existing rows require a data migration before 0006_workspaces" >&2
+    fi
+    echo "0006_workspaces breaks the running application. A coordinated maintenance release is required." >&2
+    exit 1
+  fi
+  [[ "$legacy" == f ]] || exit 1
+  check_document_schema
+}
+
 run_migration() {
   local id result
   check_images "$app_image" "$migrate_image"
@@ -113,6 +134,7 @@ fi
 preflight
 bash "$script_dir/pull-images.sh"
 prepare_release
+check_migration_compatibility
 bash "$script_dir/backup-db.sh"
 run_migration
 update_app

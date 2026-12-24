@@ -12,6 +12,7 @@ start_app() {
   fi
   "${compose[@]}" up --no-deps --no-build --pull never --wait --wait-timeout 180 app || return 1
   check_container app "$ref" "$expected_id" 'running healthy' || return 1
+  check_document_schema || return 1
   app_id=$(container_id app) || return 1
 
   # ホストのポート割り当てに依存せず、更新したコンテナ内で応答内容を検証する。

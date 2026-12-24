@@ -53,6 +53,20 @@ check_container() {
   fi
 }
 
+query_database() {
+  "${compose[@]}" exec -T db sh -c '
+    exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"
+  ' sh "$1"
+}
+
+# app 更新時と切り戻し時に、文書機能が必要とする列を読み出せるか確認する。
+check_document_schema() {
+  query_database '
+    SELECT workspace_id, project_id FROM public.documents LIMIT 0;
+    SELECT workspace_id, project_id FROM public.document_folders LIMIT 0;
+    SELECT user_id FROM public.document_save_requests LIMIT 0;'
+}
+
 write_images() {
   printf 'APP_IMAGE=%s\nMIGRATE_IMAGE=%s\n' "$2" "$3" > "$1"
 }
