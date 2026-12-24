@@ -18,7 +18,7 @@ export function createApp(handleAuth: (request: Request) => Promise<Response>, r
   app.route("/auth", createAuthRoutes(handleAuth));
   // workspaces のルートと重なるため、より長いパスを先に登録する。
   app.route("/workspaces/:slug/projects/:projectId/documents", routes.documents);
-  app.route("/ideas", routes.ideas);
+  app.route("/workspaces/:slug/projects/:projectId/ideas", routes.ideas);
   app.route("/workspaces", routes.workspaces);
   app.route("/invites", routes.invites);
   return app;

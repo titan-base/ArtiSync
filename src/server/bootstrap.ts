@@ -1,6 +1,7 @@
 import "server-only";
-import { createIdeaService } from "./application/ideas/projects";
-import { personalProjects } from "./infrastructure/ideas/projects";
+import { createRealtime } from "./infrastructure/ideas/realtime";
+import { createIdeaService } from "./application/ideas/ideas";
+import { ideaRepository } from "./infrastructure/ideas/ideas";
 import { createIdeaRoutes } from "./presentation/routes/ideas";
 import { APIError } from "better-auth/api";
 
@@ -37,19 +38,16 @@ export const inviteService = createInviteService({ repository: invites, workspac
 const imageService = createImageService({ repository: imageRepository, storage: imageStorage, workspaces, access: workspaceAccess });
 
 // API のルーティングと Better Auth の実装を結び付ける。
-export const ideaService = createIdeaService(personalProjects);
+export const ideaService = createIdeaService(ideaRepository, workspaceAccess, projectRepository, createRealtime());
 
 export const app = createApp(auth.handler, {
   documents: createDocumentRoutes(documentService, getLoginUser),
-  ideas: createIdeaRoutes(ideaService, async (headers) => (await getLoginUser(headers))?.id ?? null),
+  ideas: createIdeaRoutes(ideaService, getLoginUser),
   invites: createInviteRoutes(inviteService, getLoginUser),
   workspaces: createWorkspaceRoutes({
     workspaces: workspaceService, projects: projectService, invites: inviteService, images: imageService, getUser: getLoginUser,
   }),
 });
-export async function getIdeaUser(headers: Headers) {
-  return (await getLoginUser(headers)) ?? undefined;
-}
 export { enabledProviders };
 export { OperationError } from "./application/workspaces/workspaces";
 export { startDocumentSaveRequestCleanup } from "./infrastructure/documents/save-request-cleanup";
