@@ -3,30 +3,31 @@
 # CT103 の定期バックアップと同じ保存先・世代管理を使う。
 set -euo pipefail
 
+script_dir=$(dirname -- "${BASH_SOURCE[0]}")
+source "$script_dir/compose.sh"
 cd /opt/artisync
-compose=(
-  docker compose
-  --env-file .env
-  -f source/compose.prod.yaml
-  -f compose.override.yaml
-)
+use_compose current.env
+
 backup_dir=/var/backups/artisync/postgres
 marker=$(mktemp)
 trap 'rm -f -- "$marker"' EXIT
 
-systemctl start artisync-db-backup.service
+service=artisync-db-backup.service
+systemctl start "$service"
+result=$(systemctl show --value -p Result "$service")
+status=$(systemctl show --value -p ExecMainStatus "$service")
+if [[ "$result" != success || "$status" != 0 ]]; then
+  echo "Database backup failed: Result=$result ExecMainStatus=$status" >&2
+  exit 1
+fi
 
-# サービスが起動済みで何も作成されなかった場合に、過去のダンプを使わない。
-files=$(find "$backup_dir" -maxdepth 1 -type f -newer "$marker" -size +0c -print)
-while IFS= read -r file; do
-  [[ -n "$file" ]] || continue
+# 定期実行と重なった場合も、対象を一意に特定できるときだけ進む。
+dump=$(find "$backup_dir" -maxdepth 1 -type f -newer "$marker" -size +0c -print)
+if [[ -z "$dump" || "$dump" == *$'\n'* ]]; then
+  echo "Expected exactly one new nonempty PostgreSQL backup" >&2
+  exit 1
+fi
 
-  # DB には接続せず、ダンプ全体を SQL に展開できるか確認する。
-  if "${compose[@]}" exec -T db pg_restore --file=/dev/null < "$file"; then
-    echo "Verified database backup: $file"
-    exit 0
-  fi
-done <<< "$files"
-
-echo "No new readable PostgreSQL backup found in $backup_dir" >&2
-exit 1
+"${compose[@]}" exec -T db pg_restore --file=/dev/null < "$dump"
+stat -c 'Verified database backup: %n (%s bytes)' "$dump"
+sha256sum -- "$dump"
