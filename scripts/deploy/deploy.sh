@@ -5,6 +5,7 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/compose.sh"
+source "$script_dir/update-app.sh"
 
 current_image() {
   local id ref
@@ -89,4 +90,4 @@ bash "$script_dir/pull-images.sh"
 prepare_release
 bash "$script_dir/backup-db.sh"
 run_migration
-bash "$script_dir/update-app.sh" "$release_dir"
+update_app

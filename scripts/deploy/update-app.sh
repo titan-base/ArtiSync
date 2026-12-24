@@ -1,43 +1,18 @@
 #!/usr/bin/env bash
 
-set -euo pipefail
-
-script_dir=$(dirname -- "${BASH_SOURCE[0]}")
-source "$script_dir/target-compose.sh"
-
-# --no-deps で依存サービスを起動しないため、対象の migrate の成功を先に確認する。
-migrate_id=$(container_id migrate)
-migration=$(docker container inspect --format '{{.Config.Image}} {{.State.Status}} {{.State.ExitCode}}' "$migrate_id")
-if [[ "$migration" != "$migrate_image exited 0" ]]; then
-  echo "Expected a successful migration for this release" >&2
-  exit 1
-fi
-
-# 退避後に別のリリースに切り替わった場合や、ローカルタグが変わった場合は更新しない。
-previous_image=$(sed -n 's/^APP_IMAGE=//p' "$release_dir/previous.env")
-current_id=$(container_id app)
-current_image=$(docker container inspect --format '{{.Config.Image}}' "$current_id")
-if [[ -z "$previous_image" || "$previous_image" != "$current_image" ]]; then
-  echo "Saved application image does not match the current container" >&2
-  exit 1
-fi
-previous_id=$(docker image inspect --format '{{.Id}}' "$previous_image")
-current_image_id=$(docker container inspect --format '{{.Image}}' "$current_id")
-if [[ "$previous_id" != "$current_image_id" ]]; then
-  echo "Previous application image has changed" >&2
-  exit 1
-fi
-
+# deploy.sh がロックを保持したまま呼び出す。
 start_app() {
-  local expected_image="$1"
-  local app_id running_image
-  "${compose[@]}" up --no-deps --no-build --pull never --wait --wait-timeout 180 app || return 1
-  app_id=$(container_id app) || return 1
-  running_image=$(docker container inspect --format '{{.Config.Image}}' "$app_id") || return 1
-  if [[ "$running_image" != "$expected_image" ]]; then
-    echo "Unexpected running application image" >&2
+  local ref=$1 expected_id=$2
+  local local_id app_id
+  check_images "$ref" "$migrate_image" || return 1
+  local_id=$(docker image inspect --format '{{.Id}}' "$ref") || return 1
+  if [[ "$local_id" != "$expected_id" ]]; then
+    echo "Application image ID changed" >&2
     return 1
   fi
+  "${compose[@]}" up --no-deps --no-build --pull never --wait --wait-timeout 180 app || return 1
+  check_container app "$ref" "$expected_id" 'running healthy' || return 1
+  app_id=$(container_id app) || return 1
 
   # ホストのポート割り当てに依存せず、更新したコンテナ内で応答内容を検証する。
   docker exec "$app_id" node --input-type=module -e '
@@ -51,21 +26,58 @@ start_app() {
   '
 }
 
-rollback_app() {
-  trap - EXIT
-  echo "Application update failed. Restoring $previous_image" >&2
-  # app のみ上書きし、適用済みのマイグレーションは維持する。
-  export APP_IMAGE="$previous_image"
-  if ! start_app "$previous_image"; then
+check_release() {
+  check_images "$1" "$migrate_image" || return 1
+  check_container app "$1" "$2" 'running healthy' || return 1
+  check_container migrate "$migrate_image" "$migrate_image_id" 'exited 0'
+}
+
+record_current() (
+  local temp
+  temp=$(mktemp .current.env.XXXXXXXX) || return 1
+  trap 'rm -f -- "$temp"' EXIT
+  write_images "$temp" "$1" "$migrate_image" || return 1
+  use_compose "$temp"
+  check_release "$1" "$2" || return 1
+  mv -fT -- "$temp" current.env || return 1
+  use_compose current.env
+  check_release "$1" "$2"
+)
+
+update_app() {
+  local saved_id local_id
+  check_images "$app_image" "$migrate_image"
+  check_container migrate "$migrate_image" "$migrate_image_id" 'exited 0'
+  saved_id=$(< "$release_dir/previous-app.id")
+  local_id=$(docker image inspect --format '{{.Id}}' "$previous_app")
+  if [[ "$saved_id" != "$previous_app_id" || "$local_id" != "$saved_id" ]]; then
+    echo "Previous application image has changed" >&2
+    exit 1
+  fi
+  check_container app "$previous_app" "$saved_id" 'running healthy'
+
+  if start_app "$app_image" "$app_image_id"; then
+    if ! record_current "$app_image" "$app_image_id"; then
+      echo "Could not verify current.env. Check running images before retrying." >&2
+      exit 1
+    fi
+    echo "Application healthy for $RELEASE_SHA"
+    return 0
+  fi
+
+  # DB の変更は維持し、旧 app と適用済み migrate を組み合わせる。
+  echo "Application update failed. Restoring $previous_app" >&2
+  local rollback_env="$release_dir/rollback.env"
+  write_images "$rollback_env" "$previous_app" "$migrate_image" || exit 2
+  use_compose "$rollback_env"
+  if ! start_app "$previous_app" "$saved_id"; then
     echo "Application rollback failed. Manual recovery required." >&2
+    exit 2
+  fi
+  if ! record_current "$previous_app" "$saved_id"; then
+    echo "Rollback could not be recorded. Check current.env before retrying." >&2
     exit 2
   fi
   echo "Previous application restored. Deployment failed." >&2
   exit 1
 }
-
-# 更新開始後の失敗だけを切り戻しの対象にする。
-trap rollback_app EXIT
-start_app "$app_image"
-trap - EXIT
-echo "Application healthy for $RELEASE_SHA"
