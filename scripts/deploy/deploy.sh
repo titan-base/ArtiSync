@@ -65,6 +65,13 @@ prepare_release() {
   app_image_id=$(docker image inspect --format '{{.Id}}' "$app_image")
   migrate_image_id=$(docker image inspect --format '{{.Id}}' "$migrate_image")
 
+  # digest 照合済みのリリースに含めた Compose 定義と実機のファイルを比較する。
+  if ! docker run --rm --network none --pull never --entrypoint cat "$migrate_image" /app/compose.prod.yaml |
+    cmp -s - source/compose.prod.yaml; then
+    echo "Could not verify source/compose.prod.yaml against the release" >&2
+    exit 1
+  fi
+
   mkdir -p releases
   release_dir=$(mktemp -d "$PWD/releases/$RELEASE_SHA.XXXXXXXX")
   write_images "$release_dir/previous.env" "$previous_app" "$previous_migrate"
