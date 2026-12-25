@@ -15,6 +15,13 @@ jobs:
   publish:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+
+    # 公開したイメージのdigestとコミットSHAを後続ジョブに渡す。
+    outputs:
+      app_digest: ${{ steps.app.outputs.digest }}
+      migrate_digest: ${{ steps.migrate.outputs.digest }}
+      release_sha: ${{ github.event.pull_request.merge_commit_sha }}
+
     env:
       IMAGE: ghcr.io/titan-base/artisync
       # main に取り込まれたコミットの SHA を、両方のイメージタグに使う。
@@ -67,3 +74,15 @@ jobs:
             echo "MIGRATE_IMAGE=$IMAGE-migrate@$MIGRATE_DIGEST"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: publish
+    # 検証スクリプトの取得と公開済みイメージの照合に必要な読み取り権限。
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      app_digest: ${{ needs.publish.outputs.app_digest }}
+      migrate_digest: ${{ needs.publish.outputs.migrate_digest }}
+      release_sha: ${{ needs.publish.outputs.release_sha }}
