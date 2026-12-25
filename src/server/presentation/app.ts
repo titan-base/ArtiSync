@@ -1,3 +1,4 @@
+import type { createIdeaRoutes } from "./routes/ideas";
 import { Hono } from "hono";
 import { createAuthRoutes } from "./routes/auth";
 import type { createDocumentRoutes } from "./routes/documents";
@@ -7,6 +8,7 @@ import type { createWorkspaceRoutes } from "./routes/workspaces";
 // 共通の API プレフィックスと機能別ルートを設定する。
 export function createApp(handleAuth: (request: Request) => Promise<Response>, routes: {
   documents: ReturnType<typeof createDocumentRoutes>;
+  ideas: ReturnType<typeof createIdeaRoutes>;
   invites: ReturnType<typeof createInviteRoutes>;
   workspaces: ReturnType<typeof createWorkspaceRoutes>;
 }) {
@@ -16,6 +18,7 @@ export function createApp(handleAuth: (request: Request) => Promise<Response>, r
   app.route("/auth", createAuthRoutes(handleAuth));
   // workspaces のルートと重なるため、より長いパスを先に登録する。
   app.route("/workspaces/:slug/projects/:projectId/documents", routes.documents);
+  app.route("/workspaces/:slug/projects/:projectId/ideas", routes.ideas);
   app.route("/workspaces", routes.workspaces);
   app.route("/invites", routes.invites);
   return app;

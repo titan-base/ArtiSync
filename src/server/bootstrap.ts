@@ -1,4 +1,8 @@
 import "server-only";
+import { createRealtime } from "./infrastructure/ideas/realtime";
+import { createIdeaService } from "./application/ideas/ideas";
+import { ideaRepository } from "./infrastructure/ideas/ideas";
+import { createIdeaRoutes } from "./presentation/routes/ideas";
 import { APIError } from "better-auth/api";
 
 import { resolveLoginState } from "./application/auth/auth";
@@ -34,8 +38,11 @@ export const inviteService = createInviteService({ repository: invites, workspac
 const imageService = createImageService({ repository: imageRepository, storage: imageStorage, workspaces, access: workspaceAccess });
 
 // API のルーティングと Better Auth の実装を結び付ける。
+export const ideaService = createIdeaService(ideaRepository, workspaceAccess, projectRepository, createRealtime());
+
 export const app = createApp(auth.handler, {
   documents: createDocumentRoutes(documentService, getLoginUser),
+  ideas: createIdeaRoutes(ideaService, getLoginUser),
   invites: createInviteRoutes(inviteService, getLoginUser),
   workspaces: createWorkspaceRoutes({
     workspaces: workspaceService, projects: projectService, invites: inviteService, images: imageService, getUser: getLoginUser,
