@@ -26,28 +26,37 @@ export type DocumentVersion = DocumentContent & {
   revision: number;
   message: string | null;
   createdAt: string;
+  // この版の内容を最後に編集した人。アカウントが消えていれば null。
+  editorName: string | null;
 };
 export type DocumentVersionSummary = Omit<DocumentVersion, "body">;
 
+export type DocumentProject = { id: string; name: string };
+
+// moved は、文書が同じワークスペースの別のプロジェクト（project）へ移されていたことを表す。
 export type SaveDocumentResult =
   | { status: "missing" }
   | { status: "request-mismatch" }
+  | { status: "moved"; project: DocumentProject }
   | { status: "saved" | "conflict"; entry: DocumentEntry };
 
-export type DocumentPlacement = { parentId: string | null; beforeId?: string };
+// parentId が null なら、プロジェクトの一番上に置く。projectId は別のプロジェクトへ移すときだけ指定する。
+export type DocumentPlacement = { parentId: string | null; beforeId?: string; projectId?: string };
 export type DocumentPosition = { id: string; parentId: string | null; position: number };
 
-export interface PersonalDocumentRepository {
-  list(ownerId: string): Promise<{ folders: DocumentFolder[]; entries: DocumentSummary[] }>;
-  loadContents(ownerId: string, ids: string[]): Promise<DocumentEntry[]>;
-  createVault(ownerId: string, name: string): Promise<DocumentFolder>;
-  createFolder(ownerId: string, parentId: string, name: string): Promise<DocumentFolder | null>;
-  renameFolder(ownerId: string, id: string, name: string): Promise<DocumentFolder | null>;
-  deleteDocument(ownerId: string, id: string): Promise<boolean>;
-  listDeleted(ownerId: string): Promise<Array<Pick<DocumentEntry, "id" | "title" | "folderId">>>;
-  listVersions(ownerId: string, id: string, before?: number): Promise<Array<Omit<DocumentVersionSummary, "createdAt"> & { createdAt: Date }> | undefined>;
-  getVersion(ownerId: string, id: string, revision: number): Promise<DocumentContent | undefined>;
-  transaction<T>(ownerId: string, work: (transaction: DocumentTransaction) => Promise<T>): Promise<T>;
+// 文書を読み書きする範囲。すべての SQL をワークスペースとプロジェクトで絞り込む。
+export type DocumentScope = { workspaceId: string; projectId: string; userId: string };
+
+export interface DocumentRepository {
+  list(scope: DocumentScope): Promise<{ folders: DocumentFolder[]; entries: DocumentSummary[] }>;
+  loadContents(scope: DocumentScope, ids: string[]): Promise<DocumentEntry[]>;
+  createFolder(scope: DocumentScope, parentId: string | null, name: string): Promise<DocumentFolder | null>;
+  renameFolder(scope: DocumentScope, id: string, name: string): Promise<DocumentFolder | null>;
+  deleteDocument(scope: DocumentScope, id: string): Promise<boolean>;
+  listDeleted(scope: DocumentScope): Promise<Array<Pick<DocumentEntry, "id" | "title" | "folderId">>>;
+  listVersions(scope: DocumentScope, id: string, before?: number): Promise<Array<Omit<DocumentVersionSummary, "createdAt"> & { createdAt: Date }> | undefined>;
+  getVersion(scope: DocumentScope, id: string, revision: number): Promise<DocumentContent | undefined>;
+  transaction<T>(scope: DocumentScope, work: (transaction: DocumentTransaction) => Promise<T>): Promise<T>;
 }
 
 export type DocumentKind = "folders" | "entries";
@@ -63,9 +72,7 @@ export function calculateDocumentMove(
   if (parentId && !byId.has(parentId)) return null;
   const source = entries.find((entry) => entry.id === id);
   if (!source) return null;
-  if (kind === "entries" && parentId === null && source.parentId !== null) return null;
   if (kind === "folders") {
-    if ((source.parentId === null) !== (parentId === null)) return null;
     const visited = new Set<string>();
     for (let ancestor = parentId; ancestor; ancestor = byId.get(ancestor)?.parentId ?? null) {
       if (ancestor === id || visited.has(ancestor)) return null;
@@ -88,21 +95,22 @@ export function calculateDocumentMove(
 export interface DocumentTransaction {
   lockPlacement(): Promise<void>;
   findFolder(id: string): Promise<DocumentFolder | undefined>;
-  insertDocument(folderId: string, title: string): Promise<DocumentEntry>;
+  insertDocument(folderId: string | null, title: string): Promise<DocumentEntry>;
   lockFolder(id: string): Promise<DocumentFolder | undefined>;
   hasChildFolder(id: string): Promise<boolean>;
   lockFolderDocuments(id: string): Promise<{ deletedAt: Date | null }[]>;
   relocateDeletedDocuments(id: string, folderId: string | null): Promise<void>;
   removeFolder(id: string): Promise<void>;
   lockDeletedDocument(id: string): Promise<{ folderId: string | null } | undefined>;
-  findRootFolderByName(name: string): Promise<DocumentFolder | undefined>;
-  createRootFolder(name: string): Promise<DocumentFolder>;
-  lockRootFolder(id: string): Promise<boolean>;
-  markRestored(id: string, vaultId?: string): Promise<DocumentEntry>;
+  markRestored(id: string): Promise<DocumentEntry>;
   listFolders(): Promise<DocumentFolder[]>;
   listDocumentPositions(): Promise<DocumentPosition[]>;
+  // フォルダは中のフォルダと文書ごと移す。移す対象か移動先がなければ false を返す。
+  moveToProject(kind: DocumentKind, id: string, target: { projectId: string; parentId: string | null }): Promise<boolean>;
   setPosition(kind: DocumentKind, position: DocumentPosition): Promise<boolean>;
-  lockDocument(id: string): Promise<DocumentEntry | undefined>;
+  lockDocument(id: string): Promise<(DocumentEntry & { updatedBy: string | null }) | undefined>;
+  // 文書が同じワークスペースの別のプロジェクトにあれば、そのプロジェクトを返す。
+  findMovedProject(id: string): Promise<DocumentProject | undefined>;
   findSaveRequest(id: string, requestId: string): Promise<{ fingerprint: string; revision: number; expired: boolean } | undefined>;
   deleteExpiredSaveRequest(id: string, requestId: string): Promise<void>;
   recordSaveRequest(id: string, requestId: string, fingerprint: string, revision: number): Promise<void>;
@@ -111,6 +119,7 @@ export interface DocumentTransaction {
   insertVersion(version: DocumentContent & {
     documentId: string;
     revision: number;
+    editedBy: string | null;
     message?: string;
     restoredFromRevision?: number;
   }): Promise<boolean>;

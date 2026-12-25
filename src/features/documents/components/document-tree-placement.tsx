@@ -5,14 +5,18 @@ import type { PlacementTarget } from "./document-placement-form";
 const dragType = "application/x-artisync-document-placement";
 export type PlaceDocument = (kind: PlacementTarget["kind"], id: string, placement: DocumentPlacement) => void;
 
-export function DocumentTreePlacement({ kind, id, parentId, onDropPlacement, root, children }: {
+export function DocumentTreePlacement({ kind, id, parentId, onDropPlacement, disabled, children }: {
   kind: PlacementTarget["kind"];
-  id: string;
+  // null はプロジェクトの一番上。
+  id: string | null;
   parentId: string | null;
   onDropPlacement: PlaceDocument;
-  root?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
+  const root = id === null;
+  if (disabled) return <div>{children}</div>;
+
   function destination(event: DragEvent) {
     const { top, height } = event.currentTarget.getBoundingClientRect();
     return root || kind === "folders" && event.clientY > top + height / 3 ? "inside" : "before";
@@ -43,7 +47,7 @@ export function DocumentTreePlacement({ kind, id, parentId, onDropPlacement, roo
         event.preventDefault();
         if (sourceId === id) return;
         if (destination(event) === "inside") onDropPlacement(sourceKind, sourceId, { parentId: id });
-        else if (sourceKind === kind) onDropPlacement(kind, sourceId, { parentId, beforeId: id });
+        else if (sourceKind === kind) onDropPlacement(kind, sourceId, { parentId, beforeId: id ?? undefined });
       }}
     >{children}</div>
   );

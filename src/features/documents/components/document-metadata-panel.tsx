@@ -58,7 +58,7 @@ export function DocumentOutgoingLinks({ id, body, entries, onOpen, onChange }: {
   );
 }
 
-export function DocumentVaultMetadata({ entries, mode, onSelectDocument }: {
+export function DocumentProjectMetadata({ entries, mode, onSelectDocument }: {
   entries: DocumentListing[];
   mode: "tags" | "properties";
   onSelectDocument?: (entry: DocumentSummary) => void;

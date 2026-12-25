@@ -41,7 +41,7 @@ jobs:
           sudo apt-get install -y cloudflared
           cloudflared --version
 
-      - name: Verify pinned SSH host and forced response
+      - name: Verify pinned SSH host and rejection of an invalid command
         shell: python
         env:
           KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
@@ -75,7 +75,7 @@ jobs:
               hosts = Path(directory) / "known_hosts"
               identity.write_text(key + "\n")
               hosts.write_text(known + "\n")
-              # ForceCommand が無効なら false は失敗する。更新処理は一切呼ばない。
+              # 通常の false は終了 1。専用ハンドラーは許可外の入力を終了 64 で拒否する。
               command = [
                   "ssh", "-F", "/dev/null", "-T", "-i", str(identity),
                   "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
@@ -85,13 +85,11 @@ jobs:
                   f"{user}@{host}", "false",
               ]
               try:
-                  result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=45)
+                  result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
               except subprocess.TimeoutExpired:
                   raise SystemExit("SSH check timed out after 45 seconds. Check Access and tunnel connectivity.") from None
               if result.returncode == 255:
                   raise SystemExit("SSH error (exit 255). Check Access, tunnel connectivity, host key and SSH credentials.")
-              if result.returncode != 0:
-                  raise SystemExit(f"SSH command failed (exit {result.returncode}). Check ForceCommand.")
-              if result.stdout != b"ARTISYNC_CD_OK\n":
-                  raise SystemExit(f"Unexpected ForceCommand response ({len(result.stdout)} bytes). Expected ARTISYNC_CD_OK followed by LF.")
-              print("ARTISYNC_CD_OK")
+              if result.returncode != 64 or b"Invalid deployment request" not in result.stderr.splitlines():
+                  raise SystemExit(f"Unexpected ForceCommand response (exit {result.returncode}).")
+              print("ForceCommand rejected the test command")

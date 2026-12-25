@@ -5,10 +5,11 @@ import { DocumentLink } from "./document-link";
 
 export type DocumentFileAction = (entry: DocumentSummary) => void;
 
-export function DocumentTreeFile({ entry, active, openOnRight, onSelectDocument, onOpenRight, onRename, onDelete, onPlace }: {
+export function DocumentTreeFile({ entry, active, openOnRight, readOnly, onSelectDocument, onOpenRight, onRename, onDelete, onPlace }: {
   entry: DocumentSummary;
   active: boolean;
   openOnRight: boolean;
+  readOnly: boolean;
   onSelectDocument?: DocumentFileAction;
   onOpenRight: DocumentFileAction;
   onRename: DocumentFileAction;
@@ -32,14 +33,14 @@ export function DocumentTreeFile({ entry, active, openOnRight, onSelectDocument,
         <span className="truncate" title={entry.title}>{entry.title}</span>
       </DocumentLink>
       {openOnRight && <span className="shrink-0 text-xs text-violet-700">右</span>}
-      <details ref={menu} className="relative">
+      {!(readOnly && openOnRight) && <details ref={menu} className="relative">
         <summary aria-label={`${entry.title}の操作`} className="cursor-pointer list-none rounded-md px-2 py-1 hover:bg-slate-200">⋯</summary>
         <div className="absolute right-0 z-10 grid min-w-max rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
           {!openOnRight && <button type="button" className="rounded px-3 py-2 text-left hover:bg-slate-100" onClick={() => {
             menu.current?.removeAttribute("open");
             onOpenRight(entry);
           }}>右側に開く</button>}
-          <button type="button" className="rounded px-3 py-2 text-left hover:bg-slate-100" onClick={() => {
+          {!readOnly && <><button type="button" className="rounded px-3 py-2 text-left hover:bg-slate-100" onClick={() => {
             menu.current?.removeAttribute("open");
             onRename(entry);
           }}>名前を変更</button>
@@ -50,9 +51,9 @@ export function DocumentTreeFile({ entry, active, openOnRight, onSelectDocument,
           <button type="button" className="rounded px-3 py-2 text-left text-rose-700 hover:bg-rose-50" onClick={() => {
             menu.current?.removeAttribute("open");
             onDelete(entry);
-          }}>削除</button>
+          }}>削除</button></>}
         </div>
-      </details>
+      </details>}
     </div>
   );
 }
