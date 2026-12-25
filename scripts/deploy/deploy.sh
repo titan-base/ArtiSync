@@ -19,16 +19,23 @@ current_image() {
 }
 
 check_previous() {
-  local id state
+  local id actual ref image_id state
   check_images "$previous_app" "$previous_migrate"
   check_container app "$previous_app" "$previous_app_id" 'running healthy'
   id=$(container_id migrate)
-  state=$(docker container inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")
+  # 中断後は終了済みの migrate だけが current.env より先に進んでいることがある。
+  actual=$(docker container inspect --format '{{.Config.Image}} {{.Image}} {{.State.Status}} {{.State.ExitCode}}' "$id")
+  read -r ref image_id state <<< "$actual"
+  previous_migrate_id=''
   if [[ "$state" == 'exited 0' ]]; then
-    previous_migrate_id=$(docker image inspect --format '{{.Id}}' "$previous_migrate")
-    check_container migrate "$previous_migrate" "$previous_migrate_id" 'exited 0'
+    if [[ "$ref" == "$previous_migrate" ]]; then
+      previous_migrate_id=$(docker image inspect --format '{{.Id}}' "$previous_migrate")
+    fi
+    if [[ "$ref" != "$previous_migrate" || "$image_id" != "$previous_migrate_id" ]]; then
+      previous_migrate_id=''
+      echo "Warning: completed migrate differs from current.env. Keeping the last recorded reference." >&2
+    fi
   elif [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then
-    previous_migrate_id=''
     echo "Warning: previous migration failed ($state). Using current.env for the last recorded release." >&2
   else
     echo "Migration is still active or its state is unknown" >&2
@@ -47,7 +54,7 @@ preflight() {
   fi
 
   previous_app=$(current_image app)
-  # 失敗した migrate は対象版のまま残る。最後に記録した参照を退避する。
+  # 失敗・中断で残ったコンテナとは別に、最後に記録した参照を退避する。
   previous_migrate=$(sed -n 's/^MIGRATE_IMAGE=//p' current.env)
   if [[ ! "$previous_migrate" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]]; then
     echo "Invalid MIGRATE_IMAGE in current.env" >&2
