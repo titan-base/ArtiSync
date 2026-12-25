@@ -36,7 +36,8 @@ run_deployment() {
   # SSH 切断後もサービスは journal に出力しながら処理を続ける。
   unit="artisync-deploy-$1-$(cat /proc/sys/kernel/random/uuid).service"
   echo "Deployment unit: $unit"
-  /usr/bin/systemd-run --unit="$unit" --wait --collect --service-type=exec \
+  # oneshot は更新中の SIGTERM を正常終了として扱わない。
+  /usr/bin/systemd-run --unit="$unit" --wait --collect --service-type=oneshot \
     --property=StandardOutput=journal --property=StandardError=journal \
     /usr/bin/env -i \
     HOME=/root \
