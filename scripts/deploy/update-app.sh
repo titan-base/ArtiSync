@@ -45,10 +45,8 @@ record_current() (
   check_release "$1" "$2"
 )
 
-update_app() {
+check_rollback_app() {
   local saved_id local_id
-  check_images "$app_image" "$migrate_image"
-  check_container migrate "$migrate_image" "$migrate_image_id" 'exited 0'
   saved_id=$(< "$release_dir/previous-app.id")
   local_id=$(docker image inspect --format '{{.Id}}' "$previous_app")
   if [[ "$saved_id" != "$previous_app_id" || "$local_id" != "$saved_id" ]]; then
@@ -56,14 +54,30 @@ update_app() {
     exit 1
   fi
   check_container app "$previous_app" "$saved_id" 'running healthy'
+}
+
+update_app() {
+  check_images "$app_image" "$migrate_image"
+  check_container migrate "$migrate_image" "$migrate_image_id" 'exited 0'
+  if [[ "$forward_only" == false ]]; then
+    check_rollback_app
+  fi
 
   if start_app "$app_image" "$app_image_id"; then
     if ! record_current "$app_image" "$app_image_id"; then
       echo "Could not verify current.env. Check running images before retrying." >&2
       exit 1
     fi
+    if [[ "$forward_only" == true ]]; then
+      rm -- "$migration_marker"
+    fi
     echo "Application healthy for $RELEASE_SHA"
     return 0
+  fi
+
+  if [[ "$forward_only" == true ]]; then
+    echo "Application update failed after 0006_workspaces. Deploy a corrected release. Legacy rollback disabled." >&2
+    exit 2
   fi
 
   # DB の変更は維持し、旧 app と適用済み migrate を組み合わせる。
@@ -71,11 +85,11 @@ update_app() {
   local rollback_env="$release_dir/rollback.env"
   write_images "$rollback_env" "$previous_app" "$migrate_image" || exit 2
   use_compose "$rollback_env"
-  if ! start_app "$previous_app" "$saved_id"; then
+  if ! start_app "$previous_app" "$previous_app_id"; then
     echo "Application rollback failed. Manual recovery required." >&2
     exit 2
   fi
-  if ! record_current "$previous_app" "$saved_id"; then
+  if ! record_current "$previous_app" "$previous_app_id"; then
     echo "Rollback could not be recorded. Check current.env before retrying." >&2
     exit 2
   fi

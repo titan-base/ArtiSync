@@ -21,7 +21,9 @@ current_image() {
 check_previous() {
   local id actual ref image_id state
   check_images "$previous_app" "$previous_migrate"
-  check_container app "$previous_app" "$previous_app_id" 'running healthy'
+  if [[ "$forward_only" == false ]]; then
+    check_container app "$previous_app" "$previous_app_id" 'running healthy'
+  fi
   id=$(container_id migrate)
   # 中断後は終了済みの migrate だけが current.env より先に進んでいることがある。
   actual=$(docker container inspect --format '{{.Config.Image}} {{.Image}} {{.State.Status}} {{.State.ExitCode}}' "$id")
@@ -53,14 +55,21 @@ preflight() {
     exit 1
   fi
 
-  previous_app=$(current_image app)
+  # 初回移行の中断後は app が停止中、または起動に失敗した新版の場合がある。
+  if [[ "$forward_only" == true ]]; then
+    previous_app=$(sed -n 's/^APP_IMAGE=//p' current.env)
+    [[ "$previous_app" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]] || exit 1
+    echo "Resuming 0006_workspaces without application rollback" >&2
+  else
+    previous_app=$(current_image app)
+    previous_app_id=$(docker image inspect --format '{{.Id}}' "$previous_app")
+  fi
   # 失敗・中断で残ったコンテナとは別に、最後に記録した参照を退避する。
   previous_migrate=$(sed -n 's/^MIGRATE_IMAGE=//p' current.env)
   if [[ ! "$previous_migrate" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$ ]]; then
     echo "Invalid MIGRATE_IMAGE in current.env" >&2
     exit 1
   fi
-  previous_app_id=$(docker image inspect --format '{{.Id}}' "$previous_app")
   check_previous
 }
 
@@ -83,7 +92,9 @@ prepare_release() {
   release_dir=$(mktemp -d "$PWD/releases/$RELEASE_SHA.XXXXXXXX")
   write_images "$release_dir/previous.env" "$previous_app" "$previous_migrate"
   write_images "$release_dir/target.env" "$app_image" "$migrate_image"
-  printf '%s\n' "$previous_app_id" > "$release_dir/previous-app.id"
+  if [[ "$forward_only" == false ]]; then
+    printf '%s\n' "$previous_app_id" > "$release_dir/previous-app.id"
+  fi
   if [[ -n "$previous_migrate_id" ]]; then
     printf '%s\n' "$previous_migrate_id" > "$release_dir/previous-migrate.id"
   fi
@@ -92,25 +103,44 @@ prepare_release() {
   echo "Prepared release: $release_dir"
 }
 
+check_empty_documents() {
+  local counts
+  counts=$(query_database 'SELECT (SELECT count(*) FROM public.documents),
+    (SELECT count(*) FROM public.document_folders),
+    (SELECT count(*) FROM public.document_save_requests)') || return 1
+  echo "Legacy rows (documents|document_folders|document_save_requests): $counts" >&2
+  if [[ "$counts" != '0|0|0' ]]; then
+    echo "Existing rows require a data migration before 0006_workspaces" >&2
+    return 1
+  fi
+}
+
 check_migration_compatibility() {
-  local legacy counts
   legacy=$(query_database "SELECT EXISTS (
     SELECT FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'documents' AND column_name = 'owner_id'
   )")
   if [[ "$legacy" == t ]]; then
-    counts=$(query_database 'SELECT (SELECT count(*) FROM public.documents),
-      (SELECT count(*) FROM public.document_folders),
-      (SELECT count(*) FROM public.document_save_requests)')
-    echo "Legacy rows (documents|document_folders|document_save_requests): $counts" >&2
-    if [[ "$counts" != '0|0|0' ]]; then
-      echo "Existing rows require a data migration before 0006_workspaces" >&2
-    fi
-    echo "0006_workspaces breaks the running application. A coordinated maintenance release is required." >&2
-    exit 1
+    check_empty_documents
+    return 0
   fi
   [[ "$legacy" == f ]] || exit 1
   check_document_schema
+}
+
+begin_workspace_migration() {
+  # 再起動をまたいでも、稼働版の記録・照合が完了するまで旧版への切り戻しを禁止する。
+  touch "$migration_marker"
+  forward_only=true
+  echo "Starting 0006_workspaces. Automatic rollback to the legacy app is disabled." >&2
+  "${compose[@]}" stop app
+  # 最初の確認からバックアップ完了までに文書が作成された場合は移行前に中止する。
+  if ! check_empty_documents; then
+    use_compose current.env
+    "${compose[@]}" start app
+    rm -- "$migration_marker"
+    exit 1
+  fi
 }
 
 run_migration() {
@@ -138,10 +168,18 @@ if ! flock -n 9; then
   exit 1
 fi
 
+migration_marker=.0006-workspaces-pending
+forward_only=false
+if [[ -f "$migration_marker" ]]; then
+  forward_only=true
+fi
 preflight
 bash "$script_dir/pull-images.sh"
 prepare_release
 check_migration_compatibility
 bash "$script_dir/backup-db.sh"
+if [[ "$legacy" == t ]]; then
+  begin_workspace_migration
+fi
 run_migration
 update_app
