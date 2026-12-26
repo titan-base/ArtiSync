@@ -121,11 +121,19 @@ jobs:
     needs: verify-images
     if: >-
       ${{
-        github.event_name == 'workflow_dispatch' &&
         github.repository == 'titan-base/ArtiSync' &&
         github.ref == 'refs/heads/main' &&
-        github.workflow_ref == 'titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main' &&
-        needs.verify-images.result == 'success'
+        needs.verify-images.result == 'success' &&
+        (
+          (github.event_name == 'workflow_dispatch' &&
+           github.workflow_ref == 'titan-base/ArtiSync/.github/workflows/deploy.yaml@refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+           github.event.action == 'closed' &&
+           github.event.pull_request.merged == true &&
+           github.event.pull_request.base.ref == 'main' &&
+           github.workflow_ref == 'titan-base/ArtiSync/.github/workflows/publish-images.yaml@refs/heads/main' &&
+           inputs.release_sha == github.event.pull_request.merge_commit_sha)
+        )
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
