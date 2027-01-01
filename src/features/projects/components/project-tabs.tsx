@@ -4,6 +4,7 @@ const tabs = [
   { id: "overview", label: "Overview", path: "" },
   { id: "documents", label: "ドキュメント", path: "/documents" },
   { id: "tasks", label: "タスク", path: "/tasks" },
+  { id: "ai", label: "AIエージェント", path: "/ai" },
 ] as const;
 
 export type ProjectTab = (typeof tabs)[number]["id"];
