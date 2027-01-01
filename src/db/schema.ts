@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { jsonb } from "drizzle-orm/pg-core";
 import { type AnyPgColumn, bigint, boolean, check, foreignKey, index, integer, pgTable, serial, text, timestamp, unique, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 
 // テスト用ユーザーテーブル。
@@ -234,3 +235,101 @@ export const documentSaveRequests = pgTable("document_save_requests", {
   uniqueIndex("document_save_requests_key_idx").on(table.documentId, table.userId, table.requestId),
   index("document_save_requests_expires_at_idx").on(table.expiresAt),
 ]);
+
+const aiProject = () => uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" });
+const aiActor = () => text("actor").notNull().references(() => user.id, { onDelete: "cascade" });
+const aiTime = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
+
+export const aiSettings = pgTable("ai_settings", {
+  projectId: aiProject().primaryKey(),
+  settings: jsonb().notNull(),
+  updatedBy: text("updated_by").notNull().references(() => user.id, { onDelete: "cascade" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const aiRuns = pgTable("ai_runs", {
+  id: uuid().defaultRandom().primaryKey(),
+  projectId: aiProject(),
+  actor: aiActor(),
+  requestKey: text("request_key").notNull(),
+  request: jsonb().notNull(),
+  parentRunId: uuid("parent_run_id"),
+  provider: text().notNull(),
+  model: text().notNull(),
+  status: text().notNull().default("Queued"),
+  reason: text(),
+  leaseVersion: integer("lease_version").notNull().default(0),
+  leaseOwner: text("lease_owner"),
+  expires: timestamp({ withTimezone: true }),
+  sources: jsonb().notNull().default([]),
+  result: jsonb(),
+  metrics: jsonb().notNull().default([]),
+  createdAt: aiTime(),
+}, t => [
+  unique().on(t.projectId, t.actor, t.requestKey),
+  index("ai_queue_idx").on(t.status, t.createdAt),
+]);
+
+export const aiBudget = pgTable("ai_budget_reservations", {
+  id: uuid().defaultRandom().primaryKey(),
+  runId: uuid("run_id").notNull().references(() => aiRuns.id, { onDelete: "cascade" }),
+  provider: text().notNull(),
+  bucket: text().notNull(),
+  calls: integer().notNull(),
+  tokens: integer().notNull(),
+  active: boolean().notNull().default(true),
+  metricStart: integer("metric_start").notNull().default(0),
+  createdAt: aiTime(),
+}, t => [index("ai_budget_idx").on(t.provider, t.bucket, t.createdAt)]);
+
+export const aiProposals = pgTable("ai_proposals", {
+  id: uuid().defaultRandom().primaryKey(),
+  projectId: aiProject(),
+  actor: aiActor(),
+  runId: uuid("run_id").unique().references(() => aiRuns.id, { onDelete: "cascade" }),
+  documentId: uuid("document_id"),
+  revision: integer().notNull(),
+  patch: jsonb().notNull(),
+  status: text().notNull().default("Pending"),
+  createdAt: aiTime(),
+});
+
+export const aiOperations = pgTable("ai_operations", {
+  id: uuid().defaultRandom().primaryKey(),
+  projectId: aiProject(),
+  actor: aiActor(),
+  origin: text().notNull(),
+  action: text().notNull(),
+  target: uuid(),
+  proposal: uuid(),
+  revision: integer(),
+  createdAt: aiTime(),
+});
+
+export const aiMcpChallenges = pgTable("ai_mcp_challenges", {
+  digest: text().primaryKey(),
+  expires: timestamp({ withTimezone: true }).notNull(),
+});
+
+export const aiMcpGrants = pgTable("ai_mcp_grants", {
+  id: uuid().defaultRandom().primaryKey(),
+  projectId: aiProject(),
+  actor: aiActor(),
+  client: text().notNull(),
+  redirect: text().notNull(),
+  writable: boolean().notNull(),
+  challenge: text().notNull(),
+  code: text().unique(),
+  token: text().unique(),
+  expires: timestamp({ withTimezone: true }).notNull(),
+});
+
+export const aiMerges = pgTable("ai_merges", {
+  id: uuid().defaultRandom().primaryKey(),
+  projectId: aiProject(),
+  repository: text().notNull(),
+  number: integer().notNull(),
+  sha: text().notNull(),
+  delivery: text().notNull().unique(),
+  createdAt: aiTime(),
+}, t => [unique().on(t.repository, t.number, t.sha)]);

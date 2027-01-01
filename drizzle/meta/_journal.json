@@ -50,6 +50,13 @@
       "when": 1797578644731,
       "tag": "0006_workspaces",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798210222095,
+      "tag": "0008_ai_agents",
+      "breakpoints": true
     }
   ]
 }
