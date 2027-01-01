@@ -1,4 +1,9 @@
 import "server-only";
+import { createMcp } from "./presentation/routes/mcp";
+import { githubHooks } from "./presentation/routes/github-webhooks";
+import {mcp,receive,session as agentSession,startAgents} from "./agent-bootstrap";
+import { createAgentRoutes } from "./presentation/routes/ai-agents";
+export {startAgents};
 import { APIError } from "better-auth/api";
 
 import { resolveLoginState } from "./application/auth/auth";
@@ -35,7 +40,11 @@ const imageService = createImageService({ repository: imageRepository, storage: 
 
 // API のルーティングと Better Auth の実装を結び付ける。
 export const app = createApp(auth.handler, {
-  documents: createDocumentRoutes(documentService, getLoginUser),
+  mcp: createMcp(mcp, getLoginUser),
+  github: githubHooks(receive),
+  agents: createAgentRoutes(agentSession, getLoginUser),
+  documents: createDocumentRoutes(documentService, getLoginUser, ({ userId, slug, projectId }, id, revision) =>
+    agentSession({ actor: userId, slug, projectId }).onVersion(id, revision)),
   invites: createInviteRoutes(inviteService, getLoginUser),
   workspaces: createWorkspaceRoutes({
     workspaces: workspaceService, projects: projectService, invites: inviteService, images: imageService, getUser: getLoginUser,

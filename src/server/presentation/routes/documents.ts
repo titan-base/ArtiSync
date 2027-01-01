@@ -31,7 +31,8 @@ function requestTarget(c: Context<UserEnv>): DocumentTarget {
   return { userId: c.get("user").id, slug: c.req.param("slug") ?? "", projectId: c.req.param("projectId") ?? "" };
 }
 
-export function createDocumentRoutes(service: ReturnType<typeof createDocumentService>, getUser: GetRequestUser) {
+export function createDocumentRoutes(service: ReturnType<typeof createDocumentService>, getUser: GetRequestUser,
+  onVersion?: (target: DocumentTarget, id: string, revision: number) => Promise<void>) {
   const routes = new Hono<UserEnv>();
   routes.onError(handleOperationError);
   routes.use("*", requireUser(getUser));
@@ -99,6 +100,8 @@ export function createDocumentRoutes(service: ReturnType<typeof createDocumentSe
       if (result === "missing") return c.notFound();
       if (result === "conflict") return c.json({ error: "別の画面で文書が更新されました。最新版を確認してください。" }, 409);
       if (result === "unchanged") return c.json({ recorded: false });
+      await onVersion?.(requestTarget(c), c.req.valid("param").id, revision)
+        .catch(() => console.error("文書の版を記録しましたが、AIの自動分析を登録できませんでした"));
       return c.json({ recorded: true }, 201);
     })
     .get("/:id/versions", zValidator("param", z.object({ id })),
