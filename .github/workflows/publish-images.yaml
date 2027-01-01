@@ -82,6 +82,7 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/deploy.yaml
+    secrets: inherit
     with:
       app_digest: ${{ needs.publish.outputs.app_digest }}
       migrate_digest: ${{ needs.publish.outputs.migrate_digest }}
