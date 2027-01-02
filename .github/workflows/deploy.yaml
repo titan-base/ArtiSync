@@ -99,12 +99,9 @@ jobs:
         github.repository == 'titan-base/ArtiSync' &&
         github.ref == 'refs/heads/main' &&
         needs.verify-images.result == 'success' &&
-        github.event_name == 'pull_request' &&
-        github.event.action == 'closed' &&
-        github.event.pull_request.merged == true &&
-        github.event.pull_request.base.ref == 'main' &&
+        github.event_name == 'push' &&
         github.workflow_ref == 'titan-base/ArtiSync/.github/workflows/publish-images.yaml@refs/heads/main' &&
-        inputs.release_sha == github.event.pull_request.merge_commit_sha
+        inputs.release_sha == github.sha
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
