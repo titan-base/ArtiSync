@@ -1,10 +1,9 @@
 name: Publish production images
 
-# main 宛ての PR が閉じたときに、下の if でマージ済みか確認する。
+# main への直接 push は Ruleset で禁止し、マージ後の main の更新を起点にする。
 on:
-  pull_request:
+  push:
     branches: [main]
-    types: [closed]
 
 # GITHUB_TOKEN に、ソースの読み取りと GHCR へのイメージの書き込みを許可する。
 permissions:
@@ -13,21 +12,20 @@ permissions:
 
 jobs:
   publish:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
 
     # 公開したイメージのdigestとコミットSHAを後続ジョブに渡す。
     outputs:
       app_digest: ${{ steps.app.outputs.digest }}
       migrate_digest: ${{ steps.migrate.outputs.digest }}
-      release_sha: ${{ github.event.pull_request.merge_commit_sha }}
+      release_sha: ${{ github.sha }}
 
     env:
       IMAGE: ghcr.io/titan-base/artisync
       # main に取り込まれたコミットの SHA を、両方のイメージタグに使う。
-      RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      RELEASE_SHA: ${{ github.sha }}
     steps:
-      # 連続してマージされた場合も、この PR が main に取り込まれた時点のソースを取得する。
+      # 連続してマージされた場合も、この実行の起点となったコミットを取得する。
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.RELEASE_SHA }}
